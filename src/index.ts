@@ -17,3 +17,14 @@ export { Matcher } from './matcher';
 export type { MatchOutcome, MatcherOptions } from './matcher';
 export { EvidenceBoard } from './board';
 export type { BoardDependencies, BoardSnapshot, PostInput, PostOutcome, QuarantineRecord } from './board';
+export { BudgetLedger } from './budget';
+export type {
+  BudgetDependencies,
+  BudgetRefusalCode,
+  BudgetSummary,
+  CommitOutcome,
+  OverrunRecord,
+  PhaseBudget,
+  RaiseRecord,
+  ReserveOutcome,
+} from './budget';

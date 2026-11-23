@@ -8,7 +8,7 @@
  * could not check, is quarantined: kept for the receipt, never shown to another agent.
  */
 import type { ScreenPort, TraceSink } from './ports';
-import type { BoardPost, EvidenceItem, Phase } from './types';
+import type { BoardPost, EvidenceItem, Phase, ScreenVerdict } from './types';
 
 export interface BoardDependencies {
   readonly runId: string;
@@ -79,10 +79,7 @@ export class EvidenceBoard {
       || evidence.some((item, index) => item.source !== input.evidence[index]?.source || item.claim !== input.evidence[index]?.claim);
 
     const text = [conclusion, ...evidence.map(item => `${item.source}: ${item.claim}`)].join('\n');
-    // Promise.resolve().then also catches a screen that throws before returning a promise.
-    const verdict = await Promise.resolve()
-      .then(() => this.deps.screen.screen({ text, source: `${this.deps.runId}/${input.phaseId}/${input.nodeId}` }))
-      .catch(() => ({ safe: false, reason: SCREEN_FAILED_REASON }));
+    const verdict = await this.screen(text, `${this.deps.runId}/${input.phaseId}/${input.nodeId}`);
     // Only an explicit true counts as safe; anything else is held back.
     if (verdict?.safe !== true) {
       const reason = verdict?.reason ?? 'The screen flagged this post.';
@@ -122,6 +119,15 @@ export class EvidenceBoard {
       posts: Object.freeze([...this.posts.values()]),
       quarantined: Object.freeze(this.quarantine.map(record => Object.freeze({ ...record }))),
     });
+  }
+
+  /** Ask the screen. One that throws (before or after returning a promise) counts as unsafe. */
+  private async screen(text: string, source: string): Promise<ScreenVerdict | undefined> {
+    try {
+      return await this.deps.screen.screen({ text, source });
+    } catch {
+      return { safe: false, reason: SCREEN_FAILED_REASON };
+    }
   }
 
   private emit(type: 'screen.quarantined', attributes: Record<string, string>): void {
