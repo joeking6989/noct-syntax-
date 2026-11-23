@@ -135,6 +135,13 @@ describe('Synaxis program validator', () => {
     expect(errorCodes(program)).toContain('CYCLE');
   });
 
+  it('refuses a dependency loop even when the task also depends on an independent node', () => {
+    const program = goodProgram({ phases: [phase('p', [
+      node('a', { dependsOn: ['b', 'c'] }), node('b', { dependsOn: ['a'] }), node('c'),
+    ])] });
+    expect(errorCodes(program)).toEqual(['CYCLE']);
+  });
+
   it('enforces the size and depth limits', () => {
     const oneNode = { ...HIVE_DEFAULT_LIMITS, maxNodesPerPhase: ONE_NODE_LIMIT };
     expect(errorCodes(goodProgram(), { ...context, limits: oneNode })).toContain('TOO_MANY_NODES_IN_PHASE');

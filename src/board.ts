@@ -7,8 +7,8 @@
  * Every post is screened before anyone can read it. A flagged post, or one the screen
  * could not check, is quarantined: kept for the receipt, never shown to another agent.
  */
-import type { ScreenPort, TraceSink } from './ports';
-import type { BoardPost, EvidenceItem, Phase, ScreenVerdict } from './types';
+import type { ScreenPort, TraceSink } from './ports.js';
+import type { BoardPost, EvidenceItem, Phase, ScreenVerdict } from './types.js';
 
 export interface BoardDependencies {
   readonly runId: string;

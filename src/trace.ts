@@ -1,5 +1,5 @@
-import type { TraceSink } from './ports';
-import type { TraceEvent } from './types';
+import type { TraceSink } from './ports.js';
+import type { TraceEvent } from './types.js';
 
 /** Keep a per-run record even when the host exporter is unavailable. */
 export class RunTrace implements TraceSink {

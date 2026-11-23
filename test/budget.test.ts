@@ -99,6 +99,27 @@ describe('Synaxis budget ledger', () => {
     expect(summary.raises).toEqual([{ phaseId: 'gather', nodeId: 'b', amount: CENTS_250 + CENTS_101 - PHASE_LIMIT, at: NOW }]);
   });
 
+  it('raises the run budget for a phase with no separate cap', async () => {
+    const book = new BudgetLedger({
+      runId: 'run-1', runLimit: ZERO, approval: approvals('APPROVED').port, now: () => NOW,
+    });
+    expect(await book.reserve('gather', ONE)).toMatchObject({ ok: true, raised: true });
+    expect(book.summary()).toMatchObject({ runLimit: ONE, reserved: ONE });
+    expect(book.summary().phases).toEqual([{ phaseId: 'gather', spent: ZERO, reserved: ONE }]);
+  });
+
+  it('keeps the existing cap and accounting if a phase is registered twice', async () => {
+    const book = ledger();
+    const spent = await reservationId(book, 'gather', CENTS_199);
+    book.commit(spent, CENTS_199);
+    await reservationId(book, 'gather', CENTS_101);
+    book.registerPhaseLimit('gather', RUN_LIMIT);
+    expect(book.summary().phases).toEqual([
+      { phaseId: 'gather', limit: PHASE_LIMIT, spent: CENTS_199, reserved: CENTS_101 },
+    ]);
+    expect(await book.reserve('gather', ONE)).toMatchObject({ ok: false, code: 'BUDGET_DENIED' });
+  });
+
   it('asks once for the larger shortfall when both caps are short', async () => {
     const { port, requests } = approvals('APPROVED');
     const book = ledger({ approval: port, runLimit: CENTS_600 });

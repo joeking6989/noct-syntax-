@@ -7,7 +7,7 @@
  * tasks, gave diminishing returns once a single agent scored above about 45%, and paid an
  * overhead on tool-heavy work. They are starting points the host can change, not laws.
  */
-import type { Topology } from './types';
+import type { Topology } from './types.js';
 
 /**
  * Measurable facts about a task, estimated by the host before planning.

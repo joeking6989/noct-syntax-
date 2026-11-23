@@ -1,5 +1,5 @@
-import type { WorkflowProgram } from './types';
-import { phaseLevels, phaseWidth, type ValidationIssue, type ValidationResult } from './validate';
+import type { WorkflowProgram } from './types.js';
+import { phaseLevels, phaseWidth, type ValidationIssue, type ValidationResult } from './validate.js';
 
 interface AttemptMeasurement {
   readonly phaseId: string;

@@ -7,8 +7,8 @@
  * Reservations are handled one at a time, so tasks running in parallel cannot both
  * slip under a cap that only one of them fits.
  */
-import type { ApprovalPort, TraceSink } from './ports';
-import type { ApprovalDecision, ApprovalRequest, TraceEventType } from './types';
+import type { ApprovalPort, TraceSink } from './ports.js';
+import type { ApprovalDecision, ApprovalRequest, TraceEventType } from './types.js';
 
 export interface BudgetDependencies {
   readonly runId: string;

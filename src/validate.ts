@@ -3,8 +3,8 @@
  * Errors reject the plan; warnings are reported and the plan may still run.
  * An invalid program can never reach the runtime.
  */
-import { clampLimits, type SynaxisLimits } from './limits';
-import type { ModelTier, Phase, TaskNode, WorkflowProgram } from './types';
+import { clampLimits, type SynaxisLimits } from './limits.js';
+import type { ModelTier, Phase, TaskNode, WorkflowProgram } from './types.js';
 
 export type ValidationErrorCode =
   | 'EMPTY_GOAL'

@@ -6,13 +6,13 @@
  *
  * Workers can request revised briefs, and the verifier can reopen gathering.
  */
-import { EvidenceBoard, type BoardSnapshot } from './board';
-import { BudgetLedger, type BudgetSummary } from './budget';
-import { clampLimits, type SynaxisLimits } from './limits';
-import { calculateMetrics, type RunMetrics } from './metrics';
-import { RunTrace } from './trace';
-import type { Matcher } from './matcher';
-import type { SynaxisPorts } from './ports';
+import { EvidenceBoard, type BoardSnapshot } from './board.js';
+import { BudgetLedger, type BudgetSummary } from './budget.js';
+import { clampLimits, type SynaxisLimits } from './limits.js';
+import { calculateMetrics, type RunMetrics } from './metrics.js';
+import { RunTrace } from './trace.js';
+import type { Matcher } from './matcher.js';
+import type { SynaxisPorts } from './ports.js';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -26,8 +26,8 @@ import type {
   TraceEventType,
   WorkerReport,
   WorkflowProgram,
-} from './types';
-import { validateProgram, type ValidationResult } from './validate';
+} from './types.js';
+import { validateProgram, type ValidationResult } from './validate.js';
 
 export type NodeStatus = 'DONE' | 'FAILED' | 'SKIPPED' | 'DENIED' | 'NOT_STARTED';
 

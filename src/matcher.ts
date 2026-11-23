@@ -7,7 +7,7 @@
  * that shrinks the more it has been tried. Untried workers get tried; reliable workers win
  * over time. The design follows DeOrch (decoupled orchestration, arXiv 2610.07556).
  */
-import type { ModelTier, TaskNode, TrackRecord, WorkerProfile } from './types';
+import type { ModelTier, TaskNode, TrackRecord, WorkerProfile } from './types.js';
 
 export interface MatcherOptions {
   /** How strongly untried or rarely tried workers are favoured. 0 turns exploration off. */

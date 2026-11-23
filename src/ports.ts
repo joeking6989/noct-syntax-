@@ -2,7 +2,7 @@
  * Noct Synaxis: the ports a host plugs in. Synaxis owns the orchestration; the host owns
  * the models, tools, people and storage behind these interfaces.
  */
-import type { RouteDecision } from './router';
+import type { RouteDecision } from './router.js';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -18,7 +18,7 @@ import type {
   TrackRecord,
   WorkerReport,
   WorkflowProgram,
-} from './types';
+} from './types.js';
 
 /** The lead. Writes the program, revises one node on request, and adds a gather phase on reopen. */
 export interface PlannerPort {
