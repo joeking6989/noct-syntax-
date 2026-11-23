@@ -97,9 +97,14 @@ export class BudgetLedger {
   constructor(private readonly deps: BudgetDependencies) {
     this.runLimit = isMoney(deps.runLimit) ? deps.runLimit : NO_MONEY;
     Object.entries(deps.phaseLimits ?? {}).forEach(([phaseId, limit]) => {
-      // An invalid phase cap counts as 0, like the run cap: it can only make spending stricter.
-      this.phases.set(phaseId, { limit: isMoney(limit) ? limit : NO_MONEY, spent: NO_MONEY, reserved: NO_MONEY });
+      this.registerPhaseLimit(phaseId, limit);
     });
+  }
+
+  /** Set the cap for a new phase. Existing spend and reservations are never reset. */
+  registerPhaseLimit(phaseId: string, limit: number): void {
+    if (this.phases.has(phaseId)) return;
+    this.phases.set(phaseId, { limit: isMoney(limit) ? limit : NO_MONEY, spent: NO_MONEY, reserved: NO_MONEY });
   }
 
   /** Reserve a task's estimate before it starts, asking to raise a cap if it would go over. */

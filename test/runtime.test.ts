@@ -18,6 +18,7 @@ import {
   type TaskNode,
   type TraceEvent,
   type TrackRecord,
+  type VerifierPort,
   type WorkerProfile,
   type WorkerReport,
   type WorkflowProgram,
@@ -37,6 +38,7 @@ const THREE = 3;
 const FOUR = 4;
 const NEGATIVE = -1;
 const REVISION = { reason: 'Need the 2025 figures', proposedChange: 'Add the annual report' };
+const INTEGRATION_PROBLEM = 'The annual figures still need a direct source.';
 
 type WorkerBehaviour = (assignment: Assignment) => Promise<WorkerReport> | WorkerReport;
 
@@ -81,6 +83,8 @@ interface HarnessOptions {
   readonly parallel?: number;
   readonly saveFails?: boolean;
   readonly reviseNode?: PlannerPort['reviseNode'];
+  readonly reopen?: PlannerPort['reopen'];
+  readonly integrate?: VerifierPort['integrate'];
   readonly limits?: Partial<SynaxisLimits>;
 }
 
@@ -103,7 +107,11 @@ function harness(prog: WorkflowProgram, options: HarnessOptions = {}): Harness {
       now: () => { clock += ONE; return clock; },
       control: { read: options.control ?? (async () => 'CONTINUE') },
       approval: { request: options.approve ?? (async () => options.approval ?? 'APPROVED') },
-      ...(options.reviseNode ? { planner: { reviseNode: options.reviseNode } } : {}),
+      planner: {
+        ...(options.reviseNode ? { reviseNode: options.reviseNode } : {}),
+        ...(options.reopen ? { reopen: options.reopen } : {}),
+      },
+      ...(options.integrate ? { verifier: { integrate: options.integrate } } : {}),
       screen: { screen: async ({ text }) => options.screen?.(text) ?? { safe: true } },
       trace: { emit: event => events.push(event) },
       trackRecords: {
@@ -463,5 +471,122 @@ describe('Synaxis runtime', () => {
     expect(Object.isFrozen(result)).toBe(true);
     expect(Object.isFrozen(result.nodes)).toBe(true);
     expect(result.finishedAt).toBeGreaterThan(result.startedAt);
+  });
+});
+
+describe('Synaxis integration gate', () => {
+  const initial = program([phase('initial', [node('a')])], { topology: 'SINGLE' });
+  const gather = phase('recover', [node('b', { dependsOn: ['a'], contextFrom: ['a'] })], { kind: 'GATHER', blind: true, budgetLimit: COST });
+  const passed = { pass: true, problems: [], reopen: false, answer: 'The annual figures are verified.' };
+  const needsEvidence = { pass: false, problems: [INTEGRATION_PROBLEM], reopen: true, answer: 'Unverified draft' };
+
+  it('returns a screened answer after the initial phases finish', async () => {
+    const integrate = vi.fn<VerifierPort['integrate']>().mockResolvedValue(passed);
+    const h = harness(initial, { integrate });
+    const result = await runProgram(h.input);
+    expect(result).toMatchObject({ status: 'COMPLETED', answer: passed.answer, reopens: ZERO });
+    expect(integrate).toHaveBeenCalledExactlyOnceWith({ goal: initial.goal, board: result.board.posts });
+    expect(h.events.at(-2)?.type).toBe('integration.checked');
+  });
+
+  it('adds a recovery phase to a single-agent run and verifies the expanded evidence', async () => {
+    const integrate = vi.fn<VerifierPort['integrate']>().mockResolvedValueOnce(needsEvidence).mockResolvedValueOnce(passed);
+    const reopen = vi.fn<PlannerPort['reopen']>().mockResolvedValue(gather);
+    const h = harness(initial, { integrate, reopen });
+    const result = await runProgram(h.input);
+    expect(result).toMatchObject({ status: 'COMPLETED', answer: passed.answer, reopens: ONE });
+    expect(result.integrationChecks).toEqual([
+      { pass: false, problems: [INTEGRATION_PROBLEM], reopen: true },
+      { pass: true, problems: [], reopen: false },
+    ]);
+    expect(reopen).toHaveBeenCalledExactlyOnceWith({
+      program: initial, problems: [INTEGRATION_PROBLEM], board: [expect.objectContaining({ nodeId: 'a' })],
+    });
+    expect(integrate).toHaveBeenCalledTimes(TWO);
+    expect(integrate).toHaveBeenLastCalledWith({ goal: initial.goal, board: result.board.posts });
+    expect(result.nodes.map(outcome => outcome.nodeId)).toEqual(['a', 'b']);
+    expect(h.assignments[1]).toMatchObject({ context: { a: 'Conclusion of a' }, board: [expect.objectContaining({ nodeId: 'a' })] });
+    expect(result.budget).toMatchObject({ spent: TWO * COST, reserved: ZERO });
+    expect(h.events.filter(event => event.type === 'integration.checked' || event.type === 'integration.reopened').map(event => event.type))
+      .toEqual(['integration.checked', 'integration.reopened', 'integration.checked']);
+  });
+
+  it.each([ZERO, ONE])('fails with the verifier problems when %i allowed reopens are exhausted', async (limit) => {
+    const integrate = vi.fn<VerifierPort['integrate']>().mockResolvedValue(needsEvidence);
+    const reopen = vi.fn<PlannerPort['reopen']>().mockResolvedValue(gather);
+    const result = await runProgram(harness(initial, { integrate, reopen, limits: { maxReopens: limit } }).input);
+    expect(result).toMatchObject({ status: 'FAILED', reopens: limit });
+    expect(result.answer).toBeUndefined();
+    expect(result.reasons).toContain(INTEGRATION_PROBLEM);
+    expect(result.reasons.some(reason => reason.includes('reopen limit'))).toBe(true);
+    expect(reopen).toHaveBeenCalledTimes(limit);
+    expect(integrate).toHaveBeenCalledTimes(limit + ONE);
+  });
+
+  it('fails without calling the planner when the verifier does not request a reopen', async () => {
+    const reopen = vi.fn<PlannerPort['reopen']>();
+    const h = harness(initial, { integrate: async () => ({ ...needsEvidence, reopen: false }), reopen });
+    const result = await runProgram(h.input);
+    expect(result.status).toBe('FAILED');
+    expect(result.reasons).toContain(INTEGRATION_PROBLEM);
+    expect(result.answer).toBeUndefined();
+    expect(reopen).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['non-gather phase', { ...gather, kind: 'BUILD' }],
+    ['duplicate task ID', { ...gather, nodes: [node('a')] }],
+    ['unknown tool', { ...gather, nodes: [node('b', { tools: ['unknown_tool'] })] }],
+    ['multi-task single-agent recovery', { ...gather, nodes: [node('b'), node('c')] }],
+  ] satisfies [string, Phase][])('rejects a recovery proposal with %s before running any new task', async (_case, proposed) => {
+    const h = harness(initial, { integrate: async () => needsEvidence, reopen: async () => proposed });
+    const result = await runProgram(h.input);
+    expect(result).toMatchObject({ status: 'FAILED', reopens: ZERO });
+    expect(result.reasons).toContain(INTEGRATION_PROBLEM);
+    expect(h.assignments).toHaveLength(ONE);
+  });
+
+  it('enforces the recovery phase budget before a new worker starts', async () => {
+    const integrate = vi.fn<VerifierPort['integrate']>().mockResolvedValue(needsEvidence);
+    const h = harness(initial, { integrate, reopen: async () => ({ ...gather, budgetLimit: ZERO }), approval: 'DENIED' });
+    const result = await runProgram(h.input);
+    expect(result).toMatchObject({ status: 'PAUSED', reopens: ONE, budget: { spent: COST, reserved: ZERO } });
+    expect(result.budget.phases).toContainEqual({ phaseId: 'recover', limit: ZERO, spent: ZERO, reserved: ZERO });
+    expect(result.nodes[1]).toMatchObject({ status: 'NOT_STARTED', code: 'BUDGET_DENIED' });
+    expect(h.assignments).toHaveLength(ONE);
+    expect(integrate).toHaveBeenCalledTimes(ONE);
+  });
+
+  it('keeps the original evidence when control stops a recovery task', async () => {
+    const control = vi.fn<RunInput['ports']['control']['read']>().mockResolvedValueOnce('CONTINUE').mockResolvedValue('STOP');
+    const h = harness(initial, { control, integrate: async () => needsEvidence, reopen: async () => gather });
+    const result = await runProgram(h.input);
+    expect(result.status).toBe('STOPPED');
+    expect(result.board.posts.map(post => post.nodeId)).toEqual(['a']);
+    expect(result.nodes[1]).toMatchObject({ status: 'NOT_STARTED', code: 'RUN_STOPPED' });
+  });
+
+  it.each([passed, needsEvidence])('withholds verifier text that fails screening', async (verdict) => {
+    const reopen = vi.fn<PlannerPort['reopen']>();
+    const h = harness(initial, {
+      integrate: async () => verdict,
+      reopen,
+      screen: text => ({ safe: text === 'Conclusion of a\ntest: a' }),
+    });
+    const result = await runProgram(h.input);
+    expect(result.status).toBe('FAILED');
+    expect(result.answer).toBeUndefined();
+    expect(result.integrationChecks).toEqual([]);
+    expect(result.reasons).toEqual(['The verifier response did not pass screening.']);
+    expect(reopen).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the verifier throws or the planner declines', async () => {
+    const failedCheck = harness(initial, { integrate: async () => { throw new Error('Verifier offline'); } });
+    const refusedReopen = harness(initial, { integrate: async () => needsEvidence, reopen: async () => undefined });
+    expect(await runProgram(failedCheck.input)).toMatchObject({ status: 'FAILED', reasons: ['The verifier could not check the answer.'] });
+    expect(await runProgram(refusedReopen.input)).toMatchObject({
+      status: 'FAILED', reasons: ['The planner declined to reopen gathering.', INTEGRATION_PROBLEM],
+    });
   });
 });

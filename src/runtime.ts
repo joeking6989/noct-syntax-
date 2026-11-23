@@ -4,7 +4,7 @@
  * context. Every task start is guarded by Founder control, the matcher, approval and the
  * budget; every result is screened onto the board, costed and learned from.
  *
- * A worker can ask the planner to revise its brief before another attempt.
+ * Workers can request revised briefs, and the verifier can reopen gathering.
  */
 import { EvidenceBoard, type BoardSnapshot } from './board';
 import { BudgetLedger, type BudgetSummary } from './budget';
@@ -16,6 +16,7 @@ import type {
   ApprovalRequest,
   Assignment,
   ControlSignal,
+  IntegrationVerdict,
   Phase,
   RevisionRequest,
   TaskNode,
@@ -84,6 +85,8 @@ export type RunStatus = 'COMPLETED' | 'FAILED' | 'PAUSED' | 'STOPPED' | 'REJECTE
 export interface RunResult {
   readonly runId: string;
   readonly status: RunStatus;
+  /** The screened answer, when a configured verifier supplied one on a pass. */
+  readonly answer?: string;
   readonly reasons: readonly string[];
   readonly validation: ValidationResult;
   readonly nodes: readonly NodeOutcome[];
@@ -91,6 +94,10 @@ export interface RunResult {
   readonly budget: BudgetSummary;
   readonly learning: readonly LearningRecord[];
   readonly revisions: readonly RevisionRecord[];
+  /** Screened verifier decisions in order, including failures recovered later in the run. */
+  readonly integrationChecks: readonly Omit<IntegrationVerdict, 'answer'>[];
+  /** Number of validated recovery phases added to this run. */
+  readonly reopens: number;
   readonly startedAt: number;
   readonly finishedAt: number;
 }
@@ -98,7 +105,10 @@ export interface RunResult {
 export interface RunInput {
   readonly program: WorkflowProgram;
   readonly ports: Pick<SynaxisPorts, 'worker' | 'approval' | 'control' | 'screen' | 'trackRecords' | 'trace' | 'now'>
-    & { readonly planner?: Pick<SynaxisPorts['planner'], 'reviseNode'> };
+    & {
+      readonly planner?: Partial<Pick<SynaxisPorts['planner'], 'reviseNode' | 'reopen'>>;
+      readonly verifier?: SynaxisPorts['verifier'];
+    };
   /** Holds the worker pool and track records. The runtime records every result into it. */
   readonly matcher: Matcher;
   readonly limits: SynaxisLimits;
@@ -136,7 +146,16 @@ function isReport(value: unknown): value is WorkerReport {
 }
 
 function isTextList(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every(item => typeof item === 'string');
+  return Array.isArray(value) && [...value].every(item => typeof item === 'string');
+}
+
+function isIntegrationVerdict(value: unknown): value is IntegrationVerdict {
+  if (typeof value !== 'object' || value === null) return false;
+  const verdict = value as Partial<IntegrationVerdict>;
+  return typeof verdict.pass === 'boolean'
+    && typeof verdict.reopen === 'boolean'
+    && isTextList(verdict.problems)
+    && (verdict.answer === undefined || typeof verdict.answer === 'string');
 }
 
 /** Check planner output before passing its fields to the program validator. */
@@ -154,6 +173,32 @@ function isTaskNode(value: unknown): value is TaskNode {
     && (node.approvalRequired === undefined || typeof node.approvalRequired === 'boolean');
 }
 
+function copyTaskNode(node: TaskNode): TaskNode {
+  return {
+    id: node.id,
+    instruction: node.instruction,
+    requiredSkills: [...node.requiredSkills],
+    dependsOn: [...node.dependsOn],
+    contextFrom: [...node.contextFrom],
+    tools: [...node.tools],
+    modelTier: node.modelTier,
+    estimatedCost: node.estimatedCost,
+    ...(node.approvalRequired === undefined ? {} : { approvalRequired: node.approvalRequired }),
+  };
+}
+
+function isGatherPhase(value: unknown): value is Phase {
+  if (typeof value !== 'object' || value === null) return false;
+  const phase = value as Partial<Phase>;
+  return phase.kind === 'GATHER'
+    && typeof phase.id === 'string'
+    && typeof phase.title === 'string'
+    && Array.isArray(phase.nodes)
+    && [...phase.nodes].every(isTaskNode)
+    && (phase.blind === undefined || typeof phase.blind === 'boolean')
+    && (phase.budgetLimit === undefined || isMoney(phase.budgetLimit));
+}
+
 class Run {
   private readonly limits: SynaxisLimits;
   private readonly board: EvidenceBoard;
@@ -161,8 +206,11 @@ class Run {
   private readonly outcomes = new Map<string, NodeOutcome>();
   private readonly learning: LearningRecord[] = [];
   private readonly revisions: RevisionRecord[] = [];
+  private readonly integrationChecks: Omit<IntegrationVerdict, 'answer'>[] = [];
   private readonly reasons: string[] = [];
   private program: WorkflowProgram;
+  private answer: string | undefined;
+  private reopens = 0;
   private stopped = false;
   private paused = false;
   private started = 0;
@@ -186,23 +234,155 @@ class Run {
     }
     this.emit('run.validated', { 'synaxis.warnings': validation.warnings.length, 'synaxis.topology': program.topology });
 
-    await program.phases.reduce(async (previous, phase) => {
-      await previous;
-      if (this.stopped || this.paused) {
-        phase.nodes.forEach(node => this.settle(node, phase, { status: 'NOT_STARTED', ...this.haltReason() }));
-        return;
-      }
-      this.emit('phase.started', { 'synaxis.phase.id': phase.id, 'synaxis.phase.nodes': phase.nodes.length });
-      await this.runPhase(phase);
-      this.emit('phase.finished', { 'synaxis.phase.id': phase.id });
-    }, Promise.resolve());
+    for (const phase of program.phases) {
+      await this.executePhase(phase);
+    }
 
+    const status = await this.integrate();
     await this.saveTrackRecords();
-    return this.result(this.finalStatus(), validation, startedAt, this.reasons);
+    return this.result(status, validation, startedAt, this.reasons);
+  }
+
+  private async executePhase(phase: Phase): Promise<void> {
+    if (this.stopped || this.paused) {
+      phase.nodes.forEach(node => this.settle(node, phase, { status: 'NOT_STARTED', ...this.haltReason() }));
+      return;
+    }
+    this.emit('phase.started', { 'synaxis.phase.id': phase.id, 'synaxis.phase.nodes': phase.nodes.length });
+    await this.runPhase(phase);
+    this.emit('phase.finished', { 'synaxis.phase.id': phase.id });
   }
 
   private validate(program: WorkflowProgram): ValidationResult {
-    return validateProgram(program, { limits: this.limits, knownTools: this.input.knownTools, runBudget: this.input.runBudget, depth: this.input.depth ?? FIRST_ATTEMPT });
+    // A SINGLE route still starts with one task. Its recovery adds serial one-task phases.
+    const needsPipelineValidation = program.topology === 'SINGLE' && program.phases.length > this.input.program.phases.length;
+    const validationProgram: WorkflowProgram = needsPipelineValidation ? { ...program, topology: 'PIPELINE' } : program;
+    return validateProgram(validationProgram, { limits: this.limits, knownTools: this.input.knownTools, runBudget: this.input.runBudget, depth: this.input.depth ?? FIRST_ATTEMPT });
+  }
+
+  private async integrate(): Promise<RunStatus> {
+    const { verifier } = this.input.ports;
+    let status = this.finalStatus();
+    if (!verifier || status !== 'COMPLETED') return status;
+
+    while (true) {
+      const board = this.board.snapshot().posts;
+      const verdict = await this.checkIntegration(verifier, board);
+      if (!verdict) return 'FAILED';
+      if (verdict.pass) {
+        this.answer = verdict.answer;
+        return 'COMPLETED';
+      }
+
+      const phase = await this.reopen(verdict, board);
+      if (!phase) {
+        this.reasons.push(...verdict.problems);
+        return 'FAILED';
+      }
+      await this.executePhase(phase);
+      status = this.finalStatus();
+      if (status !== 'COMPLETED') {
+        this.reasons.push(...verdict.problems);
+        return status;
+      }
+    }
+  }
+
+  private async checkIntegration(
+    verifier: SynaxisPorts['verifier'],
+    board: BoardSnapshot['posts'],
+  ): Promise<IntegrationVerdict | undefined> {
+    let candidate: unknown;
+    try {
+      candidate = await verifier.integrate({ goal: this.program.goal, board });
+    } catch {
+      this.reasons.push('The verifier could not check the answer.');
+      this.emit('integration.checked', { 'synaxis.integration.status': 'ERROR' });
+      return undefined;
+    }
+    if (!isIntegrationVerdict(candidate)) {
+      this.reasons.push('The verifier returned an invalid decision.');
+      this.emit('integration.checked', { 'synaxis.integration.status': 'INVALID' });
+      return undefined;
+    }
+
+    const { pass, reopen } = candidate;
+    const problems = Object.freeze([...candidate.problems]);
+    const answer = pass ? candidate.answer : undefined;
+    const messages = answer === undefined ? problems : [...problems, answer];
+    if (messages.length > 0 && !await this.screenMessage(messages.join('\n'), `${this.program.id}/integration/${this.reopens}`)) {
+      this.reasons.push('The verifier response did not pass screening.');
+      this.emit('integration.checked', { 'synaxis.integration.status': 'QUARANTINED' });
+      return undefined;
+    }
+    this.integrationChecks.push(Object.freeze({ pass, reopen, problems }));
+    this.emit('integration.checked', { 'synaxis.integration.status': pass ? 'PASSED' : 'FAILED', 'synaxis.integration.reopen': reopen });
+    return { pass, reopen, problems, ...(answer === undefined ? {} : { answer }) };
+  }
+
+  private async reopen(verdict: IntegrationVerdict, board: BoardSnapshot['posts']): Promise<Phase | undefined> {
+    if (!verdict.reopen) {
+      this.reasons.push('Integration failed without a request to reopen gathering.');
+      return undefined;
+    }
+    if (this.reopens >= this.limits.maxReopens) {
+      this.reasons.push('The run reached its integration reopen limit.');
+      return undefined;
+    }
+    const { planner } = this.input.ports;
+    if (!planner?.reopen) {
+      this.reasons.push('No planner is configured to reopen gathering.');
+      return undefined;
+    }
+
+    let proposal: unknown;
+    try {
+      proposal = await planner.reopen({ program: this.program, problems: verdict.problems, board });
+    } catch {
+      this.reasons.push('The planner could not reopen gathering.');
+      return undefined;
+    }
+    if (proposal === undefined) {
+      this.reasons.push('The planner declined to reopen gathering.');
+      return undefined;
+    }
+    if (!isGatherPhase(proposal)) {
+      this.reasons.push('The planner returned an invalid recovery phase.');
+      return undefined;
+    }
+    const phase: Phase = {
+      id: proposal.id,
+      title: proposal.title,
+      kind: proposal.kind,
+      nodes: proposal.nodes.map(copyTaskNode),
+      ...(proposal.blind === undefined ? {} : { blind: proposal.blind }),
+      ...(proposal.budgetLimit === undefined ? {} : { budgetLimit: proposal.budgetLimit }),
+    };
+    const program = { ...this.program, phases: [...this.program.phases, phase] };
+    const validation = this.validate(program);
+    if (!validation.ok) {
+      this.reasons.push(...validation.errors.map(issue => issue.message));
+      return undefined;
+    }
+    if (this.program.topology === 'SINGLE' && phase.nodes.length !== FIRST_ATTEMPT) {
+      this.reasons.push('A single-agent recovery phase must contain one task.');
+      return undefined;
+    }
+    if (this.started + phase.nodes.length > this.limits.maxNodesPerRun) {
+      this.reasons.push('The recovery phase exceeds the remaining task starts.');
+      return undefined;
+    }
+    const instructions = [phase.title, ...phase.nodes.map(node => node.instruction)].join('\n');
+    if (!await this.screenMessage(instructions, `${this.program.id}/integration/${this.reopens}/gather`)) {
+      this.reasons.push('The recovery phase did not pass screening.');
+      return undefined;
+    }
+
+    if (phase.budgetLimit !== undefined) this.budget.registerPhaseLimit(phase.id, phase.budgetLimit);
+    this.program = program;
+    this.reopens += 1;
+    this.emit('integration.reopened', { 'synaxis.phase.id': phase.id, 'synaxis.integration.reopens': this.reopens });
+    return phase;
   }
 
   /** Runs one phase: starts every ready task up to the parallel limit, refilling as tasks finish. */
@@ -386,7 +566,7 @@ class Run {
     const text = `${request.reason}\n${request.proposedChange}`;
 
     const source = `${this.program.id}/${phase.id}/${node.id}/revision/${attempt}`;
-    if (!await this.screenRevision(text, source)) {
+    if (!await this.screenMessage(text, source)) {
       return { code: 'QUARANTINED', reason: 'The revision request did not pass screening.' };
     }
     if (attempt > this.limits.maxRevisionsPerNode) {
@@ -397,7 +577,7 @@ class Run {
 
   private async replanNode(node: TaskNode, phase: Phase, request: RevisionRequest, source: string): Promise<RevisionOutcome> {
     const { planner } = this.input.ports;
-    if (!planner) return { code: 'REVISION_REQUESTED', reason: request.reason };
+    if (!planner?.reviseNode) return { code: 'REVISION_REQUESTED', reason: request.reason };
 
     let proposal: TaskNode | undefined;
     try {
@@ -410,18 +590,8 @@ class Run {
       return { code: 'REVISION_INVALID', reason: 'The revised brief must be a valid task with the same ID and keep any required approval.' };
     }
 
-    const revisedNode: TaskNode = {
-      id: node.id,
-      instruction: proposal.instruction,
-      requiredSkills: [...proposal.requiredSkills],
-      dependsOn: [...proposal.dependsOn],
-      contextFrom: [...proposal.contextFrom],
-      tools: [...proposal.tools],
-      modelTier: proposal.modelTier,
-      estimatedCost: proposal.estimatedCost,
-      ...(proposal.approvalRequired === undefined ? {} : { approvalRequired: proposal.approvalRequired }),
-    };
-    if (!await this.screenRevision(revisedNode.instruction, `${source}/brief`)) {
+    const revisedNode = copyTaskNode(proposal);
+    if (!await this.screenMessage(revisedNode.instruction, `${source}/brief`)) {
       return { code: 'QUARANTINED', reason: 'The revised brief did not pass screening.' };
     }
 
@@ -443,7 +613,7 @@ class Run {
     return { node: revisedNode };
   }
 
-  private async screenRevision(text: string, source: string): Promise<boolean> {
+  private async screenMessage(text: string, source: string): Promise<boolean> {
     try {
       return (await this.input.ports.screen.screen({ text, source }))?.safe === true;
     } catch {
@@ -511,12 +681,13 @@ class Run {
   }
 
   private result(status: RunStatus, validation: ValidationResult, startedAt: number, reasons: readonly string[]): RunResult {
-    const order = this.input.program.phases.flatMap(phase => phase.nodes.map(node => node.id));
+    const order = this.program.phases.flatMap(phase => phase.nodes.map(node => node.id));
     const finishedAt = this.input.ports.now();
     this.emit('run.finished', { 'synaxis.run.status': status });
     return Object.freeze({
       runId: this.input.program.id,
       status,
+      ...(this.answer === undefined ? {} : { answer: this.answer }),
       reasons: Object.freeze([...new Set(reasons)]),
       validation,
       nodes: Object.freeze(order.flatMap(id => {
@@ -527,6 +698,8 @@ class Run {
       budget: this.budget.summary(),
       learning: Object.freeze(this.learning.map(record => Object.freeze({ ...record }))),
       revisions: Object.freeze([...this.revisions]),
+      integrationChecks: Object.freeze([...this.integrationChecks]),
+      reopens: this.reopens,
       startedAt,
       finishedAt,
     });
