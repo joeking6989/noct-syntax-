@@ -162,11 +162,26 @@ describe('Synaxis runtime', () => {
     expect(result.budget).toMatchObject({ spent: COST * FOUR, reserved: ZERO });
     expect(result.board.posts.map(post => post.nodeId)).toEqual(['a', 'b', 'c', 'd']);
     expect(h.order.indexOf('start:c')).toBeGreaterThan(Math.max(h.order.indexOf('end:a'), h.order.indexOf('end:b')));
+    expect(result.trace).toEqual(h.events);
+    expect(result.metrics.totalSteps).toBe(FOUR);
+    expect(result.attempts.map(attempt => attempt.nodeId)).toEqual(['a', 'b', 'c', 'd']);
+    expect(result.attempts[0]).toMatchObject({ instruction: 'Do a', workerId: 'w1', cost: COST, status: 'DONE' });
+    expect(result.trace.find(event => event.type === 'node.started')?.attributes).toMatchObject({
+      'gen_ai.operation.name': 'invoke_agent', 'gen_ai.agent.id': 'w1',
+    });
     const types = h.events.map(event => event.type);
     expect(types[0]).toBe('run.validated');
     expect(types.at(-1)).toBe('run.finished');
     expect(types.filter(type => type === 'phase.started')).toHaveLength(THREE);
     expect(types.filter(type => type === 'node.started')).toHaveLength(FOUR);
+  });
+
+  it('keeps the budget and worker trace in the receipt when the exporter fails', async () => {
+    const { input } = harness(program([phase('p', [node('a')])]));
+    const trace = { emit: () => { throw new Error('export offline'); } };
+    const result = await runProgram({ ...input, ports: { ...input.ports, trace } });
+    expect(result.status).toBe('COMPLETED');
+    expect(result.trace.map(event => event.type)).toEqual(expect.arrayContaining(['node.started', 'budget.committed', 'run.finished']));
   });
 
   it('keeps dependency order inside a phase', async () => {

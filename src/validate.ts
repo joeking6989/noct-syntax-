@@ -96,7 +96,7 @@ function normalised(instruction: string): string {
  * The dependency level of each node inside one phase (0 = no same-phase dependency).
  * Returns undefined when the phase has a cycle.
  */
-function phaseLevels(phase: Phase): Map<string, number> | undefined {
+export function phaseLevels(phase: Phase): Map<string, number> | undefined {
   const inPhase = new Map(phase.nodes.map(node => [node.id, node]));
   const levels = new Map<string, number>();
   const visiting = new Set<string>();
@@ -122,7 +122,7 @@ function phaseLevels(phase: Phase): Map<string, number> | undefined {
 }
 
 /** The most nodes that sit on the same dependency level, i.e. that can run at once. */
-function phaseWidth(levels: Map<string, number>): number {
+export function phaseWidth(levels: Map<string, number>): number {
   const perLevel = [...levels.values()].reduce(
     (counts, level) => counts.set(level, (counts.get(level) ?? 0) + 1),
     new Map<number, number>(),

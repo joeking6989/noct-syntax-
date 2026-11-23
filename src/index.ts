@@ -29,4 +29,5 @@ export type {
   ReserveOutcome,
 } from './budget';
 export { runProgram } from './runtime';
-export type { LearningRecord, NodeOutcome, NodeReasonCode, NodeStatus, RevisionRecord, RunInput, RunResult, RunStatus } from './runtime';
+export type { RunMetrics } from './metrics';
+export type { AttemptReceipt, LearningRecord, NodeOutcome, NodeReasonCode, NodeStatus, RevisionRecord, RunInput, RunResult, RunStatus } from './runtime';

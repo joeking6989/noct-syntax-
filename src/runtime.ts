@@ -9,6 +9,8 @@
 import { EvidenceBoard, type BoardSnapshot } from './board';
 import { BudgetLedger, type BudgetSummary } from './budget';
 import { clampLimits, type SynaxisLimits } from './limits';
+import { calculateMetrics, type RunMetrics } from './metrics';
+import { RunTrace } from './trace';
 import type { Matcher } from './matcher';
 import type { SynaxisPorts } from './ports';
 import type {
@@ -20,6 +22,7 @@ import type {
   Phase,
   RevisionRequest,
   TaskNode,
+  TraceEvent,
   TraceEventType,
   WorkerReport,
   WorkflowProgram,
@@ -82,7 +85,26 @@ export interface RevisionRecord {
 
 export type RunStatus = 'COMPLETED' | 'FAILED' | 'PAUSED' | 'STOPPED' | 'REJECTED';
 
+/** One actual worker invocation, including failures charged at the estimate. */
+export interface AttemptReceipt {
+  readonly phaseId: string;
+  readonly nodeId: string;
+  readonly workerId: string;
+  readonly instruction: string;
+  readonly dependsOn: readonly string[];
+  readonly attempt: number;
+  readonly startOrder: number;
+  readonly finishOrder: number;
+  readonly startedAt: number;
+  readonly finishedAt: number;
+  readonly cost: number;
+  readonly status: 'DONE' | 'FAILED' | 'REVISE';
+}
+
 export interface RunResult {
+  readonly attempts: readonly AttemptReceipt[];
+  readonly trace: readonly TraceEvent[];
+  readonly metrics: RunMetrics;
   readonly runId: string;
   readonly status: RunStatus;
   /** The screened answer, when a configured verifier supplied one on a pass. */
@@ -200,6 +222,9 @@ function isGatherPhase(value: unknown): value is Phase {
 }
 
 class Run {
+  private readonly trace: RunTrace;
+  private readonly attempts: AttemptReceipt[] = [];
+  private sequence = 0;
   private readonly limits: SynaxisLimits;
   private readonly board: EvidenceBoard;
   private readonly budget: BudgetLedger;
@@ -219,9 +244,10 @@ class Run {
     this.limits = clampLimits(input.limits);
     const { ports, program } = input;
     this.program = program;
-    this.board = new EvidenceBoard({ runId: program.id, screen: ports.screen, now: ports.now, maxConclusionChars: this.limits.maxConclusionChars, trace: ports.trace });
+    this.trace = new RunTrace(ports.trace);
+    this.board = new EvidenceBoard({ runId: program.id, screen: ports.screen, now: ports.now, maxConclusionChars: this.limits.maxConclusionChars, trace: this.trace });
     const phaseLimits = Object.fromEntries(program.phases.flatMap(phase => phase.budgetLimit === undefined ? [] : [[phase.id, phase.budgetLimit]]));
-    this.budget = new BudgetLedger({ runId: program.id, runLimit: input.runBudget, phaseLimits, approval: ports.approval, now: ports.now, trace: ports.trace });
+    this.budget = new BudgetLedger({ runId: program.id, runLimit: input.runBudget, phaseLimits, approval: ports.approval, now: ports.now, trace: this.trace });
   }
 
   async execute(): Promise<RunResult> {
@@ -514,12 +540,30 @@ class Run {
       attempt,
     };
     const startedAt = ports.now();
-    const finish = (outcome: AttemptOutcome): AttemptOutcome => ({ ...outcome, workerId, startedAt, finishedAt: ports.now() });
-    this.emit('node.started', { 'synaxis.node.id': node.id, 'gen_ai.agent.id': workerId, 'synaxis.phase.id': phase.id, 'synaxis.node.attempt': attempt });
+    const startOrder = ++this.sequence;
+    // Record worker concurrency at the port boundary, before screening or publishing.
+    let workerFinishedAt = startedAt;
+    let finishOrder = startOrder;
+    const finish = (outcome: AttemptOutcome): AttemptOutcome => {
+      const finishedAt = ports.now();
+      const status = outcome.revision ? 'REVISE' : outcome.status === 'DONE' ? 'DONE' : 'FAILED';
+      this.attempts.push(Object.freeze({
+        phaseId: phase.id, nodeId: node.id, workerId, instruction: node.instruction,
+        dependsOn: Object.freeze([...node.dependsOn]), attempt, startOrder, finishOrder,
+        startedAt, finishedAt: workerFinishedAt, cost: outcome.cost ?? NO_COST, status,
+      }));
+      return { ...outcome, workerId, startedAt, finishedAt };
+    };
+    this.emit('node.started', { 'gen_ai.operation.name': 'invoke_agent', 'synaxis.node.id': node.id, 'gen_ai.agent.id': workerId, 'synaxis.phase.id': phase.id, 'synaxis.node.attempt': attempt });
 
     let report: unknown;
     try {
-      report = await ports.worker.execute(assignment);
+      try {
+        report = await ports.worker.execute(assignment);
+      } finally {
+        workerFinishedAt = ports.now();
+        finishOrder = ++this.sequence;
+      }
     } catch (error) {
       this.budget.commit(reservation.reservationId, node.estimatedCost);
       return finish({ status: 'FAILED', cost: node.estimatedCost, code: 'WORKER_ERROR', reason: error instanceof Error ? error.message : String(error) });
@@ -686,6 +730,9 @@ class Run {
     this.emit('run.finished', { 'synaxis.run.status': status });
     return Object.freeze({
       runId: this.input.program.id,
+      metrics: calculateMetrics(this.program, this.attempts, this.revisions.length, this.reopens, validation),
+      attempts: Object.freeze(this.attempts.sort((a, b) => a.startOrder - b.startOrder)),
+      trace: this.trace.snapshot(),
       status,
       ...(this.answer === undefined ? {} : { answer: this.answer }),
       reasons: Object.freeze([...new Set(reasons)]),
@@ -707,7 +754,7 @@ class Run {
 
   private emit(type: TraceEventType, attributes: Record<string, string | number | boolean>): void {
     try {
-      this.input.ports.trace.emit({ type, runId: this.input.program.id, at: this.input.ports.now(), attributes });
+      this.trace.emit({ type, runId: this.input.program.id, at: this.input.ports.now(), attributes });
     } catch {
       // A broken trace sink never changes a run.
     }
