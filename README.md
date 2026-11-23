@@ -20,4 +20,6 @@ The examples use local fixtures. They require no model account or credentials. E
 
 Create a local archive with `npm pack`, then install that archive in an ESM application. Import `runProgram` and the TypeScript contracts from `@noct-tech/synaxis`. The host supplies its worker, approval, control, screening, storage, and trace adapters. It can also supply planning and verification adapters for revisions and evidence recovery.
 
-This release candidate is private and unlicensed.
+## Licensing
+
+This private release candidate includes the [PolyForm Noncommercial License 1.0.0](LICENSE) and the [required notice](NOTICE). Commercial licensing enquiries go to contact@noct-tech.com.au. Public release awaits licence review.

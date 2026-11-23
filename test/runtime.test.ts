@@ -264,7 +264,7 @@ describe('Synaxis runtime', () => {
 
   it('fails a task no worker can do, naming the missing skill', async () => {
     const result = await runProgram(harness(program([phase('p', [node('a', { requiredSkills: ['law'] })])])).input);
-    expect(result.nodes[0]).toMatchObject({ status: 'FAILED', code: 'UNMATCHED', reason: expect.stringContaining('law') });
+    expect(result.nodes[0]).toMatchObject({ status: 'FAILED', code: 'UNMATCHED', missingSkills: ['law'], reason: expect.stringContaining('law') });
   });
 
   it('asks approval for flagged tasks and never runs a denied one', async () => {

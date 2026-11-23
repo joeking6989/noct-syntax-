@@ -58,6 +58,7 @@ export interface NodeOutcome {
   /** Total cost committed across the task's attempts, in whole minor units. */
   readonly cost: number;
   readonly code?: NodeReasonCode;
+  readonly missingSkills?: readonly string[];
   readonly reason?: string;
   readonly startedAt?: number;
   readonly finishedAt?: number;
@@ -501,7 +502,7 @@ class Run {
     const match = matcher.match(node);
     if (!match.ok) {
       this.emit('node.unmatched', { 'synaxis.node.id': node.id, 'synaxis.reason': match.reason });
-      return { status: 'FAILED', code: 'UNMATCHED', reason: match.reason };
+      return { status: 'FAILED', code: 'UNMATCHED', reason: match.reason, missingSkills: match.missingSkills };
     }
     const workerId = match.workerId;
     this.emit('node.matched', { 'synaxis.node.id': node.id, 'gen_ai.agent.id': workerId, 'synaxis.reason': match.reason });

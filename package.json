@@ -4,7 +4,7 @@
   "description": "Noct Synaxis: multi-agent orchestration engine by Noct-Tech.",
   "private": true,
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "engines": {
@@ -32,6 +32,7 @@
   "files": [
     "dist",
     "examples",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "NOTICE"
   ]
 }
