@@ -111,7 +111,7 @@ export class Matcher {
   }
 
   /** Pick the worker for a task, with a plain-English reason. */
-  match(node: Pick<TaskNode, 'requiredSkills' | 'modelTier'>): MatchOutcome {
+  match(node: Pick<TaskNode, 'requiredSkills' | 'modelTier'> & Partial<Pick<TaskNode, 'tools'>>): MatchOutcome {
     const skills = usefulSkills(node.requiredSkills);
     if (skills.length === 0) {
       return { ok: false, code: 'UNMATCHED', reason: 'The task names no skills.', missingSkills: [] };
@@ -134,8 +134,14 @@ export class Matcher {
       };
     }
 
-    const scored = candidates
-      .map(worker => ({ worker, score: this.score(worker.id, skills, candidates) }))
+    const tools = node.tools ?? [];
+    const withTools = candidates.filter(({ toolRefs }) =>
+      toolRefs === undefined || tools.every(tool => toolRefs.includes(tool)));
+    if (withTools.length === 0) {
+      return { ok: false, code: 'UNMATCHED', reason: 'No matching worker is bound to all the requested tools.', missingSkills: [] };
+    }
+    const scored = withTools
+      .map(worker => ({ worker, score: this.score(worker.id, skills, withTools) }))
       .sort((a, b) => {
         if (Math.abs(a.score - b.score) > SCORE_EPSILON) return b.score - a.score;
         return a.worker.costWeight - b.worker.costWeight || a.worker.id.localeCompare(b.worker.id);

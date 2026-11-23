@@ -89,6 +89,8 @@ export interface WorkerReport {
 export interface WorkerProfile {
   readonly id: string;
   readonly skills: readonly string[];
+  /** When supplied, only these tool references can be assigned to this worker. */
+  readonly toolRefs?: readonly string[];
   /** The highest model tier this worker can serve. */
   readonly maxTier: ModelTier;
   /** Relative cost per call, used to break ties between equally good workers. */
