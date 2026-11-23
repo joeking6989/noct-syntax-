@@ -2,7 +2,7 @@
  * Runtime tests. Every port here is a test double with fixed, labelled behaviour;
  * nothing pretends to be a real model or a real Hive agent.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   HIVE_DEFAULT_LIMITS,
   Matcher,
@@ -11,8 +11,10 @@ import {
   type Assignment,
   type ControlSignal,
   type Phase,
+  type PlannerPort,
   type RunInput,
   type ScreenVerdict,
+  type SynaxisLimits,
   type TaskNode,
   type TraceEvent,
   type TrackRecord,
@@ -34,8 +36,13 @@ const ZERO = 0;
 const THREE = 3;
 const FOUR = 4;
 const NEGATIVE = -1;
+const REVISION = { reason: 'Need the 2025 figures', proposedChange: 'Add the annual report' };
 
 type WorkerBehaviour = (assignment: Assignment) => Promise<WorkerReport> | WorkerReport;
+
+function requestRevision(): WorkerReport {
+  return { status: 'REVISE', conclusion: 'Draft conclusion', evidence: [], cost: ONE, revision: REVISION };
+}
 
 /** Yield to other promises a few times, so tasks started together are running at once. */
 async function pause(turns: number): Promise<void> {
@@ -67,11 +74,14 @@ interface HarnessOptions {
   readonly behaviours?: Record<string, WorkerBehaviour>;
   readonly control?: () => Promise<ControlSignal>;
   readonly approval?: ApprovalDecision;
+  readonly approve?: RunInput['ports']['approval']['request'];
   readonly screen?: (text: string) => ScreenVerdict;
   readonly workers?: WorkerProfile[];
   readonly runBudget?: number;
   readonly parallel?: number;
   readonly saveFails?: boolean;
+  readonly reviseNode?: PlannerPort['reviseNode'];
+  readonly limits?: Partial<SynaxisLimits>;
 }
 
 function harness(prog: WorkflowProgram, options: HarnessOptions = {}): Harness {
@@ -86,13 +96,14 @@ function harness(prog: WorkflowProgram, options: HarnessOptions = {}): Harness {
   const input: RunInput = {
     program: prog,
     matcher: new Matcher(workers),
-    limits: { ...HIVE_DEFAULT_LIMITS, maxParallelNodes: options.parallel ?? HIVE_DEFAULT_LIMITS.maxParallelNodes },
+    limits: { ...HIVE_DEFAULT_LIMITS, maxParallelNodes: options.parallel ?? HIVE_DEFAULT_LIMITS.maxParallelNodes, ...options.limits },
     knownTools: new Set(['web_search']),
     runBudget: options.runBudget ?? RUN_BUDGET,
     ports: {
       now: () => { clock += ONE; return clock; },
       control: { read: options.control ?? (async () => 'CONTINUE') },
-      approval: { request: async () => options.approval ?? 'APPROVED' },
+      approval: { request: options.approve ?? (async () => options.approval ?? 'APPROVED') },
+      ...(options.reviseNode ? { planner: { reviseNode: options.reviseNode } } : {}),
       screen: { screen: async ({ text }) => options.screen?.(text) ?? { safe: true } },
       trace: { emit: event => events.push(event) },
       trackRecords: {
@@ -270,12 +281,154 @@ describe('Synaxis runtime', () => {
     expect(result.budget.spent).toBe(COST);
   });
 
-  it('records a revision request as a failed attempt until revisions arrive in CP07', async () => {
+  it('records a revision request when the host has no revision planner', async () => {
     const h = harness(program([phase('p', [node('a')])]), {
-      behaviours: { a: () => ({ status: 'REVISE', conclusion: '', evidence: [], cost: ONE, revision: { reason: 'Need the 2025 figures', proposedChange: 'Add the annual report' } }) },
+      behaviours: { a: requestRevision },
     });
     const result = await runProgram(h.input);
-    expect(result.nodes[0]).toMatchObject({ status: 'FAILED', code: 'REVISION_REQUESTED', reason: 'Need the 2025 figures' });
+    expect(result.nodes[0]).toMatchObject({ status: 'FAILED', code: 'REVISION_REQUESTED', reason: REVISION.reason });
+    expect(result.revisions[0]).toMatchObject({ outcome: 'REVISION_REQUESTED', request: REVISION });
+  });
+
+  it('validates and reruns the revised brief before releasing its dependents', async () => {
+    const reviseNode = vi.fn<PlannerPort['reviseNode']>(async ({ node: task }) => ({ ...task, instruction: 'Read the annual report' }));
+    const h = harness(program([phase('p', [node('a'), node('b', { dependsOn: ['a'], contextFrom: ['a'] })])]), {
+      reviseNode,
+      behaviours: {
+        a: ({ attempt }) => attempt === ONE
+          ? requestRevision()
+          : { status: 'DONE', conclusion: 'Verified figures', evidence: [], cost: TWO },
+      },
+    });
+    const result = await runProgram(h.input);
+    expect(result.status).toBe('COMPLETED');
+    expect(reviseNode).toHaveBeenCalledWith({ program: h.input.program, phaseId: 'p', node: node('a'), request: REVISION });
+    expect(h.assignments[1]).toMatchObject({ attempt: TWO, node: { id: 'a', instruction: 'Read the annual report' }, board: [] });
+    expect(h.assignments[2]?.context).toEqual({ a: 'Verified figures' });
+    expect(result.nodes[0]).toMatchObject({ status: 'DONE', attempt: TWO, cost: THREE });
+    expect(result.budget).toMatchObject({ spent: COST + THREE, reserved: ZERO });
+    expect(result.learning.filter(record => record.nodeId === 'a').map(record => record.success)).toEqual([false, true]);
+    expect(result.revisions).toEqual([{ nodeId: 'a', phaseId: 'p', workerId: 'w1', attempt: ONE, outcome: 'ACCEPTED', request: REVISION }]);
+    expect(h.events.find(event => event.type === 'node.revised')?.attributes).toMatchObject({ 'synaxis.node.attempt': ONE, 'synaxis.revision.outcome': 'ACCEPTED' });
+  });
+
+  it.each([ZERO, ONE])('stops after %i allowed revisions and records the final request', async (limit) => {
+    const reviseNode = vi.fn<PlannerPort['reviseNode']>(async ({ node: task }) => ({ ...task, instruction: 'Read the annual report' }));
+    const h = harness(program([phase('p', [node('a')])]), {
+      reviseNode, limits: { maxRevisionsPerNode: limit }, behaviours: { a: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(result.status).toBe('FAILED');
+    expect(reviseNode).toHaveBeenCalledTimes(limit);
+    expect(h.assignments).toHaveLength(limit + ONE);
+    expect(result.nodes[0]).toMatchObject({ status: 'FAILED', code: 'REVISION_LIMIT', attempt: limit + ONE, cost: limit + ONE });
+    expect(result.revisions.at(-1)).toMatchObject({ outcome: 'REVISION_LIMIT', request: REVISION });
+  });
+
+  it.each([
+    ['unknown tool', { tools: ['unknown_tool'] }],
+    ['changed task ID', { id: 'replacement' }],
+    ['pending dependency', { dependsOn: ['b'] }],
+    ['removed approval', { approvalRequired: false }],
+  ] satisfies [string, Partial<TaskNode>][])('rejects a revised brief with %s', async (_case, change) => {
+    const h = harness(program([phase('p', [node('a', { approvalRequired: true }), node('b')])]), {
+      parallel: ONE,
+      reviseNode: async ({ node: task }) => ({ ...task, ...change }),
+      behaviours: { a: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(h.assignments.filter(assignment => assignment.node.id === 'a')).toHaveLength(ONE);
+    expect(result.nodes[0]).toMatchObject({ status: 'FAILED', code: 'REVISION_INVALID', cost: ONE });
+    expect(result.nodes[1]?.status).toBe('DONE');
+  });
+
+  it('holds back a screened revision request before it can reach the planner', async () => {
+    const reviseNode = vi.fn<PlannerPort['reviseNode']>();
+    const h = harness(program([phase('p', [node('a')])]), {
+      reviseNode,
+      screen: text => ({ safe: !text.includes(REVISION.proposedChange) }),
+      behaviours: { a: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(reviseNode).not.toHaveBeenCalled();
+    expect(result.nodes[0]).toMatchObject({ status: 'FAILED', code: 'QUARANTINED', cost: ONE });
+    expect(result.revisions[0]).toEqual({ nodeId: 'a', phaseId: 'p', workerId: 'w1', outcome: 'QUARANTINED', attempt: ONE });
+    expect(result.board.posts).toEqual([]);
+  });
+
+  it('fails the task when the revision planner throws', async () => {
+    const h = harness(program([phase('p', [node('a')])]), {
+      reviseNode: async () => { throw new Error('planner offline'); },
+      behaviours: { a: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(result.nodes[0]).toMatchObject({ status: 'FAILED', code: 'REVISION_REFUSED', cost: ONE });
+    expect(h.assignments).toHaveLength(ONE);
+  });
+
+  it('rechecks control and preserves spending when STOP prevents a retry', async () => {
+    const h = harness(program([phase('p', [node('a')])]), {
+      control: vi.fn<RunInput['ports']['control']['read']>().mockResolvedValueOnce('CONTINUE').mockResolvedValue('STOP'),
+      reviseNode: async ({ node: task }) => ({ ...task, instruction: 'Read the annual report' }),
+      behaviours: { a: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(result.status).toBe('STOPPED');
+    expect(h.assignments).toHaveLength(ONE);
+    expect(result.nodes[0]).toMatchObject({ code: 'RUN_STOPPED', attempt: ONE, cost: ONE });
+    expect(result.budget).toMatchObject({ spent: ONE, reserved: ZERO });
+  });
+
+  it('asks for approval again before reserving spend on a revised task', async () => {
+    const approve = vi.fn<RunInput['ports']['approval']['request']>().mockResolvedValueOnce('APPROVED').mockResolvedValue('DENIED');
+    const h = harness(program([phase('p', [node('a', { approvalRequired: true })])]), {
+      approve,
+      reviseNode: async ({ node: task }) => ({ ...task, instruction: 'Read the annual report' }),
+      behaviours: { a: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(approve).toHaveBeenCalledTimes(TWO);
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'NODE', reason: expect.stringContaining('Read the annual report') }));
+    expect(result.nodes[0]).toMatchObject({ status: 'DENIED', code: 'APPROVAL_DENIED', attempt: ONE, cost: ONE });
+    expect(h.assignments).toHaveLength(ONE);
+  });
+
+  it('reserves budget anew and preserves the first charge when a retry cannot be funded', async () => {
+    const h = harness(program([phase('p', [node('a')], { budgetLimit: COST })]), {
+      reviseNode: async ({ node: task }) => ({ ...task, instruction: 'Read the annual report' }),
+      approval: 'DENIED',
+      behaviours: { a: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(result.status).toBe('PAUSED');
+    expect(h.assignments).toHaveLength(ONE);
+    expect(result.nodes[0]).toMatchObject({ code: 'BUDGET_DENIED', attempt: ONE, cost: ONE });
+    expect(result.budget).toMatchObject({ spent: ONE, reserved: ZERO });
+  });
+
+  it('validates overlapping revisions against the latest accepted briefs', async () => {
+    const h = harness(program([phase('p', [node('a'), node('b')])]), {
+      reviseNode: async ({ node: task }) => ({ ...task, instruction: 'Read the annual report' }),
+      behaviours: {
+        a: ({ attempt }) => attempt === ONE ? requestRevision() : { status: 'DONE', conclusion: 'a', evidence: [], cost: ONE },
+        b: ({ attempt }) => attempt === ONE ? requestRevision() : { status: 'DONE', conclusion: 'b', evidence: [], cost: ONE },
+      },
+    });
+    const result = await runProgram(h.input);
+    expect(h.assignments.filter(assignment => assignment.attempt === TWO)).toHaveLength(ONE);
+    expect(result.revisions.map(record => record.outcome).sort()).toEqual(['ACCEPTED', 'REVISION_INVALID']);
+  });
+
+  it('counts overlapping retries against the shared start limit without leaking reservations', async () => {
+    const h = harness(program([phase('p', [node('a'), node('b')])]), {
+      limits: { maxNodesPerRun: THREE },
+      reviseNode: async ({ node: task }) => ({ ...task, instruction: `Revise ${task.id}` }),
+      behaviours: { a: requestRevision, b: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(h.assignments).toHaveLength(THREE);
+    expect(result.nodes.some(outcome => outcome.code === 'AGENT_LIMIT')).toBe(true);
+    expect(result.budget).toMatchObject({ spent: THREE, reserved: ZERO });
   });
 
   it('learns from every result and saves the track records', async () => {

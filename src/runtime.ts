@@ -4,7 +4,7 @@
  * context. Every task start is guarded by Founder control, the matcher, approval and the
  * budget; every result is screened onto the board, costed and learned from.
  *
- * Revisions (CP07), the integration gate (CP08) and run metrics (CP09) build on this.
+ * A worker can ask the planner to revise its brief before another attempt.
  */
 import { EvidenceBoard, type BoardSnapshot } from './board';
 import { BudgetLedger, type BudgetSummary } from './budget';
@@ -17,6 +17,7 @@ import type {
   Assignment,
   ControlSignal,
   Phase,
+  RevisionRequest,
   TaskNode,
   TraceEventType,
   WorkerReport,
@@ -38,6 +39,9 @@ export type NodeReasonCode =
   | 'WORKER_ERROR'
   | 'BAD_REPORT'
   | 'REVISION_REQUESTED'
+  | 'REVISION_LIMIT'
+  | 'REVISION_REFUSED'
+  | 'REVISION_INVALID'
   | 'QUARANTINED';
 
 export interface NodeOutcome {
@@ -45,8 +49,9 @@ export interface NodeOutcome {
   readonly phaseId: string;
   readonly status: NodeStatus;
   readonly workerId?: string;
+  /** Last attempt started, or 1 for a task that never started. */
   readonly attempt: number;
-  /** Real cost committed for this task, in whole minor units. */
+  /** Total cost committed across the task's attempts, in whole minor units. */
   readonly cost: number;
   readonly code?: NodeReasonCode;
   readonly reason?: string;
@@ -54,12 +59,24 @@ export interface NodeOutcome {
   readonly finishedAt?: number;
 }
 
-/** One finished task, for the matcher and later for Ecdysis/Aeonic lesson proposals. */
+/** One finished attempt, for the matcher and later for Ecdysis/Aeonic lesson proposals. */
 export interface LearningRecord {
   readonly nodeId: string;
   readonly workerId: string;
   readonly skills: readonly string[];
   readonly success: boolean;
+}
+
+export interface RevisionRecord {
+  readonly nodeId: string;
+  readonly phaseId: string;
+  readonly workerId: string;
+  /** Attempt that requested the revision. */
+  readonly attempt: number;
+  /** Only screened requests are retained. */
+  readonly request?: RevisionRequest;
+  /** A refusal code, or ACCEPTED when the new brief passed validation. */
+  readonly outcome: 'ACCEPTED' | RevisionFailure;
 }
 
 export type RunStatus = 'COMPLETED' | 'FAILED' | 'PAUSED' | 'STOPPED' | 'REJECTED';
@@ -73,13 +90,15 @@ export interface RunResult {
   readonly board: BoardSnapshot;
   readonly budget: BudgetSummary;
   readonly learning: readonly LearningRecord[];
+  readonly revisions: readonly RevisionRecord[];
   readonly startedAt: number;
   readonly finishedAt: number;
 }
 
 export interface RunInput {
   readonly program: WorkflowProgram;
-  readonly ports: Pick<SynaxisPorts, 'worker' | 'approval' | 'control' | 'screen' | 'trackRecords' | 'trace' | 'now'>;
+  readonly ports: Pick<SynaxisPorts, 'worker' | 'approval' | 'control' | 'screen' | 'trackRecords' | 'trace' | 'now'>
+    & { readonly planner?: Pick<SynaxisPorts['planner'], 'reviseNode'> };
   /** Holds the worker pool and track records. The runtime records every result into it. */
   readonly matcher: Matcher;
   readonly limits: SynaxisLimits;
@@ -95,6 +114,14 @@ const NO_COST = 0;
 const APPROVED: ApprovalDecision = 'APPROVED';
 const TERMINAL: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['DONE', 'FAILED', 'SKIPPED', 'DENIED', 'NOT_STARTED']);
 
+type AttemptOutcome = Omit<NodeOutcome, 'nodeId' | 'phaseId' | 'attempt' | 'cost'> & {
+  readonly cost?: number;
+  readonly revision?: { readonly workerId: string; readonly request: RevisionRequest | undefined };
+};
+
+type RevisionFailure = Extract<NodeReasonCode, `REVISION_${string}` | 'QUARANTINED'>;
+type RevisionOutcome = { readonly node: TaskNode } | { readonly code: RevisionFailure; readonly reason: string };
+
 function isMoney(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= NO_COST;
 }
@@ -108,13 +135,34 @@ function isReport(value: unknown): value is WorkerReport {
     && isMoney(report.cost);
 }
 
+function isTextList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string');
+}
+
+/** Check planner output before passing its fields to the program validator. */
+function isTaskNode(value: unknown): value is TaskNode {
+  if (typeof value !== 'object' || value === null) return false;
+  const node = value as Partial<TaskNode>;
+  return typeof node.id === 'string'
+    && typeof node.instruction === 'string'
+    && isTextList(node.requiredSkills)
+    && isTextList(node.dependsOn)
+    && isTextList(node.contextFrom)
+    && isTextList(node.tools)
+    && typeof node.modelTier === 'string'
+    && isMoney(node.estimatedCost)
+    && (node.approvalRequired === undefined || typeof node.approvalRequired === 'boolean');
+}
+
 class Run {
   private readonly limits: SynaxisLimits;
   private readonly board: EvidenceBoard;
   private readonly budget: BudgetLedger;
   private readonly outcomes = new Map<string, NodeOutcome>();
   private readonly learning: LearningRecord[] = [];
+  private readonly revisions: RevisionRecord[] = [];
   private readonly reasons: string[] = [];
+  private program: WorkflowProgram;
   private stopped = false;
   private paused = false;
   private started = 0;
@@ -122,6 +170,7 @@ class Run {
   constructor(private readonly input: RunInput) {
     this.limits = clampLimits(input.limits);
     const { ports, program } = input;
+    this.program = program;
     this.board = new EvidenceBoard({ runId: program.id, screen: ports.screen, now: ports.now, maxConclusionChars: this.limits.maxConclusionChars, trace: ports.trace });
     const phaseLimits = Object.fromEntries(program.phases.flatMap(phase => phase.budgetLimit === undefined ? [] : [[phase.id, phase.budgetLimit]]));
     this.budget = new BudgetLedger({ runId: program.id, runLimit: input.runBudget, phaseLimits, approval: ports.approval, now: ports.now, trace: ports.trace });
@@ -130,7 +179,7 @@ class Run {
   async execute(): Promise<RunResult> {
     const { program, ports } = this.input;
     const startedAt = ports.now();
-    const validation = validateProgram(program, { limits: this.limits, knownTools: this.input.knownTools, runBudget: this.input.runBudget, depth: this.input.depth ?? FIRST_ATTEMPT });
+    const validation = this.validate(program);
     if (!validation.ok) {
       this.emit('run.rejected', { 'synaxis.errors': validation.errors.length });
       return this.result('REJECTED', validation, startedAt, validation.errors.map(issue => issue.message));
@@ -150,6 +199,10 @@ class Run {
 
     await this.saveTrackRecords();
     return this.result(this.finalStatus(), validation, startedAt, this.reasons);
+  }
+
+  private validate(program: WorkflowProgram): ValidationResult {
+    return validateProgram(program, { limits: this.limits, knownTools: this.input.knownTools, runBudget: this.input.runBudget, depth: this.input.depth ?? FIRST_ATTEMPT });
   }
 
   /** Runs one phase: starts every ready task up to the parallel limit, refilling as tasks finish. */
@@ -192,31 +245,65 @@ class Run {
   }
 
   private async runNode(node: TaskNode, phase: Phase): Promise<void> {
+    let cost = NO_COST;
+    let execution: Pick<NodeOutcome, 'workerId' | 'startedAt' | 'finishedAt' | 'attempt'> = { attempt: FIRST_ATTEMPT };
+
+    for (let attempt = FIRST_ATTEMPT; ; attempt += 1) {
+      const { revision, ...outcome } = await this.runAttempt(node, phase, attempt);
+      if (outcome.startedAt !== undefined && outcome.workerId !== undefined) {
+        cost += outcome.cost ?? NO_COST;
+        execution = { ...execution, workerId: outcome.workerId, startedAt: execution.startedAt ?? outcome.startedAt, attempt };
+        if (outcome.finishedAt !== undefined) execution = { ...execution, finishedAt: outcome.finishedAt };
+        const success = outcome.status === 'DONE';
+        this.input.matcher.record(outcome.workerId, node.requiredSkills, success);
+        this.learning.push({ nodeId: node.id, workerId: outcome.workerId, skills: [...node.requiredSkills], success });
+      }
+
+      const receipt = { ...outcome, ...execution, cost };
+      if (!revision) return this.settle(node, phase, receipt);
+
+      const revised = await this.revise(node, phase, revision.request, attempt);
+      const decision = 'node' in revised ? 'ACCEPTED' : revised.code;
+      this.revisions.push(Object.freeze({
+        nodeId: node.id,
+        phaseId: phase.id,
+        workerId: revision.workerId,
+        attempt,
+        outcome: decision,
+        ...(revised.request === undefined ? {} : { request: revised.request }),
+      }));
+      this.emit('node.revised', { 'synaxis.node.id': node.id, 'synaxis.phase.id': phase.id, 'synaxis.node.attempt': attempt, 'synaxis.revision.outcome': decision });
+      if (!('node' in revised)) {
+        return this.settle(node, phase, { ...receipt, status: 'FAILED', code: revised.code, reason: revised.reason });
+      }
+      node = revised.node;
+    }
+  }
+
+  private async runAttempt(node: TaskNode, phase: Phase, attempt: number): Promise<AttemptOutcome> {
     const { ports, matcher } = this.input;
-    if (this.stopped || this.paused) return this.settle(node, phase, { status: 'NOT_STARTED', ...this.haltReason() });
+    if (this.stopped || this.paused) return { status: 'NOT_STARTED', ...this.haltReason() };
 
     const signal = await this.readControl();
     if (signal !== 'CONTINUE') {
       this.stopped = true;
       this.emit('run.stopped', { 'synaxis.node.id': node.id });
-      return this.settle(node, phase, { status: 'NOT_STARTED', ...this.haltReason() });
     }
-    if (this.started >= this.limits.maxNodesPerRun) {
-      return this.settle(node, phase, { status: 'NOT_STARTED', code: 'AGENT_LIMIT', reason: `The run already started its limit of ${this.limits.maxNodesPerRun} tasks.` });
-    }
+    const blocked = this.startBlock();
+    if (blocked) return blocked;
 
     const match = matcher.match(node);
     if (!match.ok) {
       this.emit('node.unmatched', { 'synaxis.node.id': node.id, 'synaxis.reason': match.reason });
-      return this.settle(node, phase, { status: 'FAILED', code: 'UNMATCHED', reason: match.reason });
+      return { status: 'FAILED', code: 'UNMATCHED', reason: match.reason };
     }
     const workerId = match.workerId;
     this.emit('node.matched', { 'synaxis.node.id': node.id, 'gen_ai.agent.id': workerId, 'synaxis.reason': match.reason });
 
     if (node.approvalRequired) {
       this.emit('approval.requested', { 'synaxis.node.id': node.id });
-      const decision = await this.askApproval({ runId: this.input.program.id, kind: 'NODE', phaseId: phase.id, nodeId: node.id, reason: `Task "${node.id}" needs approval before it runs: ${node.instruction}` });
-      if (decision !== APPROVED) return this.settle(node, phase, { status: 'DENIED', workerId, code: 'APPROVAL_DENIED', reason: 'The task was not approved.' });
+      const decision = await this.askApproval({ runId: this.program.id, kind: 'NODE', phaseId: phase.id, nodeId: node.id, reason: `Task "${node.id}" needs approval before it runs: ${node.instruction}` });
+      if (decision !== APPROVED) return { status: 'DENIED', workerId, code: 'APPROVAL_DENIED', reason: 'The task was not approved.' };
     }
 
     const reservation = await this.budget.reserve(phase.id, node.estimatedCost, node.id);
@@ -224,12 +311,18 @@ class Run {
     if (!('reservationId' in reservation)) {
       this.paused = true;
       this.reasons.push(reservation.reason);
-      return this.settle(node, phase, { status: 'NOT_STARTED', workerId, code: 'BUDGET_DENIED', reason: reservation.reason });
+      return { status: 'NOT_STARTED', workerId, code: 'BUDGET_DENIED', reason: reservation.reason };
     }
-
+    // Another attempt may have used the last slot or halted the run while this one waited.
+    const blockedAfterReserve = this.startBlock();
+    if (blockedAfterReserve) {
+      this.budget.release(reservation.reservationId);
+      return blockedAfterReserve;
+    }
     this.started += 1;
+
     const assignment: Assignment = {
-      runId: this.input.program.id,
+      runId: this.program.id,
       phaseId: phase.id,
       node,
       workerId,
@@ -238,57 +331,130 @@ class Run {
         return conclusion === undefined ? [] : [[id, conclusion]];
       })),
       board: this.board.readable(phase),
-      attempt: FIRST_ATTEMPT,
+      attempt,
     };
     const startedAt = ports.now();
-    this.emit('node.started', { 'synaxis.node.id': node.id, 'gen_ai.agent.id': workerId, 'synaxis.phase.id': phase.id });
+    const finish = (outcome: AttemptOutcome): AttemptOutcome => ({ ...outcome, workerId, startedAt, finishedAt: ports.now() });
+    this.emit('node.started', { 'synaxis.node.id': node.id, 'gen_ai.agent.id': workerId, 'synaxis.phase.id': phase.id, 'synaxis.node.attempt': attempt });
 
     let report: unknown;
     try {
       report = await ports.worker.execute(assignment);
     } catch (error) {
       this.budget.commit(reservation.reservationId, node.estimatedCost);
-      return this.finish(node, phase, workerId, startedAt, node.estimatedCost, { status: 'FAILED', code: 'WORKER_ERROR', reason: error instanceof Error ? error.message : String(error) });
+      return finish({ status: 'FAILED', cost: node.estimatedCost, code: 'WORKER_ERROR', reason: error instanceof Error ? error.message : String(error) });
     }
     if (!isReport(report)) {
       this.budget.commit(reservation.reservationId, node.estimatedCost);
-      return this.finish(node, phase, workerId, startedAt, node.estimatedCost, { status: 'FAILED', code: 'BAD_REPORT', reason: 'The worker returned a report Synaxis could not read; the estimate was charged.' });
+      return finish({ status: 'FAILED', cost: node.estimatedCost, code: 'BAD_REPORT', reason: 'The worker returned a report Synaxis could not read; the estimate was charged.' });
     }
 
     this.budget.commit(reservation.reservationId, report.cost);
-    this.emit('node.reported', { 'synaxis.node.id': node.id, 'gen_ai.agent.id': workerId, 'synaxis.report.status': report.status, 'synaxis.cost.actual': report.cost });
+    this.emit('node.reported', { 'synaxis.node.id': node.id, 'gen_ai.agent.id': workerId, 'synaxis.node.attempt': attempt, 'synaxis.report.status': report.status, 'synaxis.cost.actual': report.cost });
     if (report.status === 'REVISE') {
-      return this.finish(node, phase, workerId, startedAt, report.cost, { status: 'FAILED', code: 'REVISION_REQUESTED', reason: report.revision?.reason ?? 'The worker asked for its brief to be changed.' });
+      return finish({ status: 'FAILED', cost: report.cost, revision: { workerId, request: report.revision } });
     }
     if (report.status === 'FAILED') {
-      return this.finish(node, phase, workerId, startedAt, report.cost, { status: 'FAILED', code: 'WORKER_FAILED', reason: report.error ?? 'The worker reported a failure.' });
+      return finish({ status: 'FAILED', cost: report.cost, code: 'WORKER_FAILED', reason: report.error ?? 'The worker reported a failure.' });
     }
     const posted = await this.board.post({ nodeId: node.id, phaseId: phase.id, workerId, conclusion: report.conclusion, evidence: report.evidence });
     if (!('post' in posted)) {
-      return this.finish(node, phase, workerId, startedAt, report.cost, { status: 'FAILED', code: 'QUARANTINED', reason: posted.reason });
+      return finish({ status: 'FAILED', cost: report.cost, code: 'QUARANTINED', reason: posted.reason });
     }
-    return this.finish(node, phase, workerId, startedAt, report.cost, { status: 'DONE' });
+    return finish({ status: 'DONE', cost: report.cost });
   }
 
-  /** Settle a task that ran, and record what it taught the matcher. */
-  private finish(
+  private startBlock(): AttemptOutcome | undefined {
+    if (this.stopped || this.paused) return { status: 'NOT_STARTED', ...this.haltReason() };
+    if (this.started >= this.limits.maxNodesPerRun) {
+      return { status: 'NOT_STARTED', code: 'AGENT_LIMIT', reason: `The run already started its limit of ${this.limits.maxNodesPerRun} tasks.` };
+    }
+    return undefined;
+  }
+
+  private async revise(
     node: TaskNode,
     phase: Phase,
-    workerId: string,
-    startedAt: number,
-    cost: number,
-    outcome: { status: NodeStatus; code?: NodeReasonCode; reason?: string },
-  ): void {
-    const success = outcome.status === 'DONE';
-    this.input.matcher.record(workerId, node.requiredSkills, success);
-    this.learning.push({ nodeId: node.id, workerId, skills: [...node.requiredSkills], success });
-    this.settle(node, phase, { ...outcome, workerId, cost, startedAt, finishedAt: this.input.ports.now() });
+    rawRequest: RevisionRequest | undefined,
+    attempt: number,
+  ): Promise<RevisionOutcome & { readonly request?: RevisionRequest }> {
+    if (typeof rawRequest?.reason !== 'string' || typeof rawRequest.proposedChange !== 'string'
+      || !rawRequest.reason.trim() || !rawRequest.proposedChange.trim()) {
+      return { code: 'REVISION_INVALID', reason: 'The worker returned an incomplete revision request.' };
+    }
+    const request = Object.freeze({ reason: rawRequest.reason, proposedChange: rawRequest.proposedChange });
+    const text = `${request.reason}\n${request.proposedChange}`;
+
+    const source = `${this.program.id}/${phase.id}/${node.id}/revision/${attempt}`;
+    if (!await this.screenRevision(text, source)) {
+      return { code: 'QUARANTINED', reason: 'The revision request did not pass screening.' };
+    }
+    if (attempt > this.limits.maxRevisionsPerNode) {
+      return { code: 'REVISION_LIMIT', reason: 'The task reached its revision limit.', request };
+    }
+    return { ...await this.replanNode(node, phase, request, source), request };
+  }
+
+  private async replanNode(node: TaskNode, phase: Phase, request: RevisionRequest, source: string): Promise<RevisionOutcome> {
+    const { planner } = this.input.ports;
+    if (!planner) return { code: 'REVISION_REQUESTED', reason: request.reason };
+
+    let proposal: TaskNode | undefined;
+    try {
+      proposal = await planner.reviseNode({ program: this.program, phaseId: phase.id, node, request });
+    } catch {
+      return { code: 'REVISION_REFUSED', reason: 'The planner could not revise the task.' };
+    }
+    if (proposal === undefined) return { code: 'REVISION_REFUSED', reason: 'The planner declined to revise the task.' };
+    if (!isTaskNode(proposal) || proposal.id !== node.id || (node.approvalRequired && !proposal.approvalRequired)) {
+      return { code: 'REVISION_INVALID', reason: 'The revised brief must be a valid task with the same ID and keep any required approval.' };
+    }
+
+    const revisedNode: TaskNode = {
+      id: node.id,
+      instruction: proposal.instruction,
+      requiredSkills: [...proposal.requiredSkills],
+      dependsOn: [...proposal.dependsOn],
+      contextFrom: [...proposal.contextFrom],
+      tools: [...proposal.tools],
+      modelTier: proposal.modelTier,
+      estimatedCost: proposal.estimatedCost,
+      ...(proposal.approvalRequired === undefined ? {} : { approvalRequired: proposal.approvalRequired }),
+    };
+    if (!await this.screenRevision(revisedNode.instruction, `${source}/brief`)) {
+      return { code: 'QUARANTINED', reason: 'The revised brief did not pass screening.' };
+    }
+
+    // Use the latest program: another task may have revised its brief while screening ran.
+    const proposedProgram = {
+      ...this.program,
+      phases: this.program.phases.map(current => current.id === phase.id
+        ? { ...current, nodes: current.nodes.map(task => task.id === node.id ? revisedNode : task) }
+        : current),
+    };
+    const validation = this.validate(proposedProgram);
+    if (!validation.ok) {
+      return { code: 'REVISION_INVALID', reason: validation.errors.map(issue => issue.message).join(' ') };
+    }
+    if (revisedNode.dependsOn.some(id => this.outcomes.get(id)?.status !== 'DONE')) {
+      return { code: 'REVISION_INVALID', reason: 'The revised brief depends on a task that has not completed.' };
+    }
+    this.program = proposedProgram;
+    return { node: revisedNode };
+  }
+
+  private async screenRevision(text: string, source: string): Promise<boolean> {
+    try {
+      return (await this.input.ports.screen.screen({ text, source }))?.safe === true;
+    } catch {
+      return false;
+    }
   }
 
   private settle(
     node: TaskNode,
     phase: Phase,
-    outcome: { status: NodeStatus; workerId?: string; code?: NodeReasonCode; reason?: string; cost?: number; startedAt?: number; finishedAt?: number },
+    outcome: Omit<NodeOutcome, 'nodeId' | 'phaseId' | 'attempt' | 'cost'> & Partial<Pick<NodeOutcome, 'attempt' | 'cost'>>,
   ): void {
     if (this.outcomes.has(node.id)) return;
     this.outcomes.set(node.id, Object.freeze({ nodeId: node.id, phaseId: phase.id, attempt: FIRST_ATTEMPT, cost: NO_COST, ...outcome }));
@@ -360,6 +526,7 @@ class Run {
       board: this.board.snapshot(),
       budget: this.budget.summary(),
       learning: Object.freeze(this.learning.map(record => Object.freeze({ ...record }))),
+      revisions: Object.freeze([...this.revisions]),
       startedAt,
       finishedAt,
     });
