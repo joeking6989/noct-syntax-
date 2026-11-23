@@ -1,0 +1,22 @@
+{
+  "name": "@noct-tech/synaxis",
+  "version": "0.1.0",
+  "description": "Noct Synaxis: multi-agent orchestration engine by Noct-Tech.",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run --root ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "5.8.3",
+    "vitest": "4.1.10"
+  }
+}
