@@ -3,3 +3,13 @@ export * from './types';
 export type * from './ports';
 export { DEFAULT_THRESHOLDS, routeTask } from './router';
 export type { RouteDecision, RouterThresholds, TaskSignals } from './router';
+export { HIVE_DEFAULT_LIMITS, PRODUCT_CEILING, clampLimits } from './limits';
+export type { SynaxisLimits } from './limits';
+export { validateProgram } from './validate';
+export type {
+  ValidationContext,
+  ValidationErrorCode,
+  ValidationIssue,
+  ValidationResult,
+  ValidationWarningCode,
+} from './validate';
