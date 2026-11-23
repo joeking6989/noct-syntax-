@@ -13,3 +13,5 @@ export type {
   ValidationResult,
   ValidationWarningCode,
 } from './validate';
+export { Matcher } from './matcher';
+export type { MatchOutcome, MatcherOptions } from './matcher';
