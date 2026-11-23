@@ -500,7 +500,7 @@ class Run {
     if (blocked) return blocked;
 
     const match = matcher.match(node);
-    if (!match.ok) {
+    if (match.ok === false) {
       this.emit('node.unmatched', { 'synaxis.node.id': node.id, 'synaxis.reason': match.reason });
       return { status: 'FAILED', code: 'UNMATCHED', reason: match.reason, missingSkills: match.missingSkills };
     }
