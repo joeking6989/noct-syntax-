@@ -15,3 +15,5 @@ export type {
 } from './validate';
 export { Matcher } from './matcher';
 export type { MatchOutcome, MatcherOptions } from './matcher';
+export { EvidenceBoard } from './board';
+export type { BoardDependencies, BoardSnapshot, PostInput, PostOutcome, QuarantineRecord } from './board';
