@@ -330,7 +330,8 @@ describe('Synaxis runtime', () => {
     expect(h.assignments[2]?.context).toEqual({ a: 'Verified figures' });
     expect(result.nodes[0]).toMatchObject({ status: 'DONE', attempt: TWO, cost: THREE });
     expect(result.budget).toMatchObject({ spent: COST + THREE, reserved: ZERO });
-    expect(result.learning.filter(record => record.nodeId === 'a').map(record => record.success)).toEqual([false, true]);
+    // The revision request leaves the track record alone; only the finished attempt is learned from.
+    expect(result.learning.filter(record => record.nodeId === 'a').map(record => record.success)).toEqual([true]);
     expect(result.revisions).toEqual([{ nodeId: 'a', phaseId: 'p', workerId: 'w1', attempt: ONE, outcome: 'ACCEPTED', request: REVISION }]);
     expect(h.events.find(event => event.type === 'node.revised')?.attributes).toMatchObject({ 'synaxis.node.attempt': ONE, 'synaxis.revision.outcome': 'ACCEPTED' });
   });
@@ -427,6 +428,41 @@ describe('Synaxis runtime', () => {
     expect(h.assignments).toHaveLength(ONE);
     expect(result.nodes[0]).toMatchObject({ code: 'BUDGET_DENIED', attempt: ONE, cost: ONE });
     expect(result.budget).toMatchObject({ spent: ONE, reserved: ZERO });
+  });
+
+  it('asks for approval before running a revised brief that adds a tool or skill', async () => {
+    const approve = vi.fn<RunInput['ports']['approval']['request']>().mockResolvedValue('DENIED');
+    const h = harness(program([phase('p', [node('a')])]), {
+      approve,
+      reviseNode: async ({ node: task }) => ({ ...task, tools: ['web_search'], requiredSkills: ['research', 'writing'] }),
+      behaviours: { a: requestRevision },
+    });
+    const result = await runProgram(h.input);
+    expect(approve).toHaveBeenCalledTimes(ONE);
+    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ kind: 'NODE', nodeId: 'a' }));
+    expect(result.nodes[0]).toMatchObject({ status: 'DENIED', code: 'APPROVAL_DENIED' });
+    expect(h.assignments).toHaveLength(ONE);
+  });
+
+  it('does not ask for approval when a revised brief keeps the same tools and skills', async () => {
+    const approve = vi.fn<RunInput['ports']['approval']['request']>().mockResolvedValue('APPROVED');
+    const h = harness(program([phase('p', [node('a')])]), {
+      approve,
+      reviseNode: async ({ node: task }) => ({ ...task, instruction: 'Read the annual report' }),
+      behaviours: { a: ({ attempt }) => attempt === ONE ? requestRevision() : { status: 'DONE', conclusion: 'Done', evidence: [], cost: ONE } },
+    });
+    const result = await runProgram(h.input);
+    expect(approve).not.toHaveBeenCalled();
+    expect(result.status).toBe('COMPLETED');
+  });
+
+  it('fails a task whose run throws unexpectedly and still finishes the phase', async () => {
+    const h = harness(program([phase('p', [node('a'), node('b'), node('c', { dependsOn: ['a'] })])]));
+    vi.spyOn(h.input.matcher, 'match').mockImplementationOnce(() => { throw new Error('matcher offline'); });
+    const result = await runProgram(h.input);
+    expect(result.status).toBe('FAILED');
+    expect(result.nodes.find(outcome => outcome.nodeId === 'a')).toMatchObject({ status: 'FAILED', code: 'RUNTIME_ERROR', reason: 'matcher offline' });
+    expect(statuses(result)).toMatchObject({ b: 'DONE', c: 'SKIPPED' });
   });
 
   it('validates overlapping revisions against the latest accepted briefs', async () => {
