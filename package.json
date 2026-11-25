@@ -1,0 +1,38 @@
+{
+  "name": "@noct-tech/synaxis",
+  "version": "0.1.1",
+  "description": "Noct Synaxis: multi-agent orchestration engine by Noct-Tech.",
+  "private": true,
+  "type": "module",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run --root .",
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@vitest/coverage-v8": "4.1.10",
+    "typescript": "5.8.3",
+    "vitest": "4.1.10"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "examples",
+    "CHANGELOG.md",
+    "NOTICE"
+  ]
+}
