@@ -51,6 +51,14 @@ describe('run metrics', () => {
     });
   });
 
+  it('accepts overlapping tasks on the same worker as parallel execution', () => {
+    const workflow = program(phase('p', node('a'), node('b')));
+    const attempts = [attempt('p', 'a', 'worker', 1, 1, 3), attempt('p', 'b', 'worker', 1, 2, 4)];
+    const metrics = calculateMetrics(workflow, attempts, 0, 0, validate(workflow));
+    expect(metrics.phases[0]?.peakConcurrency).toBe(2);
+    expect(metrics.findings).toEqual([]);
+  });
+
   it('detects independent tasks serialized across distinct workers', () => {
     const workflow = program(phase('p', node('a'), node('b')));
     const attempts = [attempt('p', 'a', 'one', 1, 1, 2), attempt('p', 'b', 'two', 1, 3, 4)];

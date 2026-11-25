@@ -82,11 +82,16 @@ export function calculateMetrics(
     if (issue.code === 'DUPLICATE_TASK') findings.push({ ...issue, code: 'FAKE_PARALLELISM' });
   }
   if (program.topology === 'FANOUT' || program.topology === 'SWARM') {
+    const ranSerially = phases.every(phase => phase.peakConcurrency <= 1);
     if (phases.length && phases.every(phase => phase.width === 1)) {
       findings.push({ code: 'SERIAL_COLLAPSE', message: 'Every planned phase has width one.' });
-    } else if (new Set(attempts.map(a => a.nodeId)).size > 1 && new Set(attempts.map(a => a.workerId)).size === 1) {
+    } else if (
+      ranSerially
+      && new Set(attempts.map(a => a.nodeId)).size > 1
+      && new Set(attempts.map(a => a.workerId)).size === 1
+    ) {
       findings.push({ code: 'SERIAL_COLLAPSE', message: 'One worker handled every executed task.' });
-    } else if (serializedSiblings && phases.every(phase => phase.peakConcurrency <= 1)) {
+    } else if (serializedSiblings && ranSerially) {
       findings.push({ code: 'SERIAL_COLLAPSE', message: 'Independent tasks ran serially throughout the run.' });
     }
   }

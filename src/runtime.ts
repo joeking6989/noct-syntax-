@@ -42,6 +42,7 @@ export type NodeReasonCode =
   | 'WORKER_FAILED'
   | 'WORKER_ERROR'
   | 'BAD_REPORT'
+  | 'RUNTIME_ERROR'
   | 'REVISION_REQUESTED'
   | 'REVISION_LIMIT'
   | 'REVISION_REFUSED'
@@ -63,6 +64,9 @@ export interface NodeOutcome {
   readonly startedAt?: number;
   readonly finishedAt?: number;
 }
+
+/** What carries from one attempt of a task to the next: who ran it, when, and the total committed cost. */
+type NodeExecution = Pick<NodeOutcome, 'workerId' | 'startedAt' | 'finishedAt' | 'attempt' | 'cost'>;
 
 /** One finished attempt, for the matcher and later for Ecdysis/Aeonic lesson proposals. */
 export interface LearningRecord {
@@ -261,13 +265,19 @@ class Run {
     }
     this.emit('run.validated', { 'synaxis.warnings': validation.warnings.length, 'synaxis.topology': program.topology });
 
-    for (const phase of program.phases) {
-      await this.executePhase(phase);
-    }
+    await this.executePhasesInOrder(program.phases);
 
     const status = await this.integrate();
     await this.saveTrackRecords();
     return this.result(status, validation, startedAt, this.reasons);
+  }
+
+  /** Phases run one after another; each waits for the one before it. */
+  private async executePhasesInOrder(phases: readonly Phase[]): Promise<void> {
+    const [phase, ...rest] = phases;
+    if (!phase) return;
+    await this.executePhase(phase);
+    await this.executePhasesInOrder(rest);
   }
 
   private async executePhase(phase: Phase): Promise<void> {
@@ -289,30 +299,33 @@ class Run {
 
   private async integrate(): Promise<RunStatus> {
     const { verifier } = this.input.ports;
-    let status = this.finalStatus();
+    const status = this.finalStatus();
     if (!verifier || status !== 'COMPLETED') return status;
+    return this.integrateWith(verifier);
+  }
 
-    while (true) {
-      const board = this.board.snapshot().posts;
-      const verdict = await this.checkIntegration(verifier, board);
-      if (!verdict) return 'FAILED';
-      if (verdict.pass) {
-        this.answer = verdict.answer;
-        return 'COMPLETED';
-      }
-
-      const phase = await this.reopen(verdict, board);
-      if (!phase) {
-        this.reasons.push(...verdict.problems);
-        return 'FAILED';
-      }
-      await this.executePhase(phase);
-      status = this.finalStatus();
-      if (status !== 'COMPLETED') {
-        this.reasons.push(...verdict.problems);
-        return status;
-      }
+  /** Checks the answer; on a failed check, reopens gathering and checks again until the reopen limit. */
+  private async integrateWith(verifier: SynaxisPorts['verifier']): Promise<RunStatus> {
+    const board = this.board.snapshot().posts;
+    const verdict = await this.checkIntegration(verifier, board);
+    if (!verdict) return 'FAILED';
+    if (verdict.pass) {
+      this.answer = verdict.answer;
+      return 'COMPLETED';
     }
+
+    const phase = await this.reopen(verdict, board);
+    if (!phase) {
+      this.reasons.push(...verdict.problems);
+      return 'FAILED';
+    }
+    await this.executePhase(phase);
+    const status = this.finalStatus();
+    if (status !== 'COMPLETED') {
+      this.reasons.push(...verdict.problems);
+      return status;
+    }
+    return this.integrateWith(verifier);
   }
 
   private async checkIntegration(
@@ -435,9 +448,15 @@ class Run {
           waiting.delete(node.id);
           running += 1;
           void (async () => {
-            await this.runNode(node, phase);
-            running -= 1;
-            pump();
+            try {
+              await this.runNode(node, phase);
+            } catch (error) {
+              // An unexpected fault must settle the task and free its slot, or the phase never ends.
+              this.settle(node, phase, { status: 'FAILED', code: 'RUNTIME_ERROR', reason: error instanceof Error ? error.message : String(error) });
+            } finally {
+              running -= 1;
+              pump();
+            }
           })();
         });
         if (running === 0) {
@@ -451,40 +470,49 @@ class Run {
     });
   }
 
-  private async runNode(node: TaskNode, phase: Phase): Promise<void> {
-    let cost = NO_COST;
-    let execution: Pick<NodeOutcome, 'workerId' | 'startedAt' | 'finishedAt' | 'attempt'> = { attempt: FIRST_ATTEMPT };
+  private runNode(node: TaskNode, phase: Phase): Promise<void> {
+    return this.runNodeAttempt(node, phase, FIRST_ATTEMPT, { attempt: FIRST_ATTEMPT, cost: NO_COST });
+  }
 
-    for (let attempt = FIRST_ATTEMPT; ; attempt += 1) {
-      const { revision, ...outcome } = await this.runAttempt(node, phase, attempt);
-      if (outcome.startedAt !== undefined && outcome.workerId !== undefined) {
-        cost += outcome.cost ?? NO_COST;
-        execution = { ...execution, workerId: outcome.workerId, startedAt: execution.startedAt ?? outcome.startedAt, attempt };
-        if (outcome.finishedAt !== undefined) execution = { ...execution, finishedAt: outcome.finishedAt };
-        const success = outcome.status === 'DONE';
-        this.input.matcher.record(outcome.workerId, node.requiredSkills, success);
-        this.learning.push({ nodeId: node.id, workerId: outcome.workerId, skills: [...node.requiredSkills], success });
-      }
-
-      const receipt = { ...outcome, ...execution, cost };
-      if (!revision) return this.settle(node, phase, receipt);
-
-      const revised = await this.revise(node, phase, revision.request, attempt);
-      const decision = 'node' in revised ? 'ACCEPTED' : revised.code;
-      this.revisions.push(Object.freeze({
-        nodeId: node.id,
-        phaseId: phase.id,
-        workerId: revision.workerId,
+  /** Runs one attempt; an accepted revision runs the revised brief as the next attempt. */
+  private async runNodeAttempt(node: TaskNode, phase: Phase, attempt: number, carried: NodeExecution): Promise<void> {
+    const { revision, ...outcome } = await this.runAttempt(node, phase, attempt);
+    const { workerId, startedAt } = outcome;
+    const execution: NodeExecution = workerId !== undefined && startedAt !== undefined
+      ? {
+        ...carried,
         attempt,
-        outcome: decision,
-        ...(revised.request === undefined ? {} : { request: revised.request }),
-      }));
-      this.emit('node.revised', { 'synaxis.node.id': node.id, 'synaxis.phase.id': phase.id, 'synaxis.node.attempt': attempt, 'synaxis.revision.outcome': decision });
-      if (!('node' in revised)) {
-        return this.settle(node, phase, { ...receipt, status: 'FAILED', code: revised.code, reason: revised.reason });
+        workerId,
+        startedAt: carried.startedAt ?? startedAt,
+        cost: carried.cost + (outcome.cost ?? NO_COST),
+        ...(outcome.finishedAt === undefined ? {} : { finishedAt: outcome.finishedAt }),
       }
-      node = revised.node;
+      : carried;
+    // Asking for a better brief is neither a success nor a failure, so it leaves the track record alone.
+    if (workerId !== undefined && startedAt !== undefined && !revision) {
+      const success = outcome.status === 'DONE';
+      this.input.matcher.record(workerId, node.requiredSkills, success);
+      this.learning.push({ nodeId: node.id, workerId, skills: [...node.requiredSkills], success });
     }
+
+    const receipt = { ...outcome, ...execution };
+    if (!revision) return this.settle(node, phase, receipt);
+
+    const revised = await this.revise(node, phase, revision.request, attempt);
+    const decision = 'node' in revised ? 'ACCEPTED' : revised.code;
+    this.revisions.push(Object.freeze({
+      nodeId: node.id,
+      phaseId: phase.id,
+      workerId: revision.workerId,
+      attempt,
+      outcome: decision,
+      ...(revised.request === undefined ? {} : { request: revised.request }),
+    }));
+    this.emit('node.revised', { 'synaxis.node.id': node.id, 'synaxis.phase.id': phase.id, 'synaxis.node.attempt': attempt, 'synaxis.revision.outcome': decision });
+    if (!('node' in revised)) {
+      return this.settle(node, phase, { ...receipt, status: 'FAILED', code: revised.code, reason: revised.reason });
+    }
+    return this.runNodeAttempt(revised.node, phase, attempt + FIRST_ATTEMPT, execution);
   }
 
   private async runAttempt(node: TaskNode, phase: Phase, attempt: number): Promise<AttemptOutcome> {
@@ -547,7 +575,8 @@ class Run {
     let finishOrder = startOrder;
     const finish = (outcome: AttemptOutcome): AttemptOutcome => {
       const finishedAt = ports.now();
-      const status = outcome.revision ? 'REVISE' : outcome.status === 'DONE' ? 'DONE' : 'FAILED';
+      const reported = outcome.status === 'DONE' ? 'DONE' : 'FAILED';
+      const status = outcome.revision ? 'REVISE' : reported;
       this.attempts.push(Object.freeze({
         phaseId: phase.id, nodeId: node.id, workerId, instruction: node.instruction,
         dependsOn: Object.freeze([...node.dependsOn]), attempt, startOrder, finishOrder,
@@ -635,7 +664,10 @@ class Run {
       return { code: 'REVISION_INVALID', reason: 'The revised brief must be a valid task with the same ID and keep any required approval.' };
     }
 
-    const revisedNode = copyTaskNode(proposal);
+    // A revision may ask for another tool or skill, but widening the task's reach needs human approval.
+    const widened = proposal.tools.some(tool => !node.tools.includes(tool))
+      || proposal.requiredSkills.some(skill => !node.requiredSkills.includes(skill));
+    const revisedNode = copyTaskNode(widened ? { ...proposal, approvalRequired: true } : proposal);
     if (!await this.screenMessage(revisedNode.instruction, `${source}/brief`)) {
       return { code: 'QUARANTINED', reason: 'The revised brief did not pass screening.' };
     }
