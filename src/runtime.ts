@@ -68,7 +68,7 @@ export interface NodeOutcome {
 /** What carries from one attempt of a task to the next: who ran it, when, and the total committed cost. */
 type NodeExecution = Pick<NodeOutcome, 'workerId' | 'startedAt' | 'finishedAt' | 'attempt' | 'cost'>;
 
-/** One finished attempt, for the matcher and later for Ecdysis/Aeonic lesson proposals. */
+/** One finished attempt, for the matcher and for the host's own learning records. */
 export interface LearningRecord {
   readonly nodeId: string;
   readonly workerId: string;
@@ -542,7 +542,7 @@ class Run {
     }
 
     const reservation = await this.budget.reserve(phase.id, node.estimatedCost, node.id);
-    // `in` checks narrow the same way under the engine's strict settings and the Hive's looser ones.
+    // `in` checks narrow the same way under strict and looser TypeScript settings.
     if (!('reservationId' in reservation)) {
       this.paused = true;
       this.reasons.push(reservation.reason);

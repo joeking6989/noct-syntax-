@@ -1,4 +1,4 @@
-import { HIVE_DEFAULT_LIMITS, Matcher, runProgram } from '@noct-tech/synaxis';
+import { DEFAULT_LIMITS, Matcher, runProgram } from '@noct-tech/synaxis';
 
 export function task(id, instruction, dependsOn = []) {
   return {
@@ -13,7 +13,7 @@ export async function runExample(program, execute) {
   })));
 
   const result = await runProgram({
-    program, matcher, limits: HIVE_DEFAULT_LIMITS, knownTools: new Set(), runBudget: 0,
+    program, matcher, limits: DEFAULT_LIMITS, knownTools: new Set(), runBudget: 0,
     ports: {
       worker: { execute },
       approval: { request: async () => 'DENIED' },

@@ -3,7 +3,7 @@ export * from './types.js';
 export type * from './ports.js';
 export { DEFAULT_THRESHOLDS, routeTask } from './router.js';
 export type { RouteDecision, RouterThresholds, TaskSignals } from './router.js';
-export { HIVE_DEFAULT_LIMITS, PRODUCT_CEILING, clampLimits } from './limits.js';
+export { DEFAULT_LIMITS, PRODUCT_CEILING, clampLimits } from './limits.js';
 export type { SynaxisLimits } from './limits.js';
 export { validateProgram } from './validate.js';
 export type {

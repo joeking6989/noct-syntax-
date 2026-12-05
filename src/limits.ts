@@ -1,6 +1,6 @@
 /**
- * Noct Synaxis: run limits. The Hive defaults are deliberately small to keep spend low;
- * the product ceiling is the most any host may set. Values come from master blueprint section 8.
+ * Noct Synaxis: run limits. The defaults are deliberately small to keep spend low;
+ * the product ceiling is the most any host may set.
  */
 
 export interface SynaxisLimits {
@@ -20,13 +20,13 @@ export interface SynaxisLimits {
   readonly maxConclusionChars: number;
 }
 
-const HIVE_NODES_PER_RUN = 24;
-const HIVE_PARALLEL_NODES = 4;
-const HIVE_NODES_PER_PHASE = 12;
-const HIVE_DEPTH = 2;
-const HIVE_REVISIONS_PER_NODE = 2;
-const HIVE_REOPENS = 2;
-const HIVE_CONCLUSION_CHARS = 4_000;
+const DEFAULT_NODES_PER_RUN = 24;
+const DEFAULT_PARALLEL_NODES = 4;
+const DEFAULT_NODES_PER_PHASE = 12;
+const DEFAULT_DEPTH = 2;
+const DEFAULT_REVISIONS_PER_NODE = 2;
+const DEFAULT_REOPENS = 2;
+const DEFAULT_CONCLUSION_CHARS = 4_000;
 
 const CEILING_NODES_PER_RUN = 1_000;
 const CEILING_PARALLEL_NODES = 64;
@@ -41,14 +41,14 @@ const LIMIT_FLOOR = 1;
 /** Revisions and reopens may be switched off entirely. */
 const OPTIONAL_FLOOR = 0;
 
-export const HIVE_DEFAULT_LIMITS: SynaxisLimits = Object.freeze({
-  maxNodesPerRun: HIVE_NODES_PER_RUN,
-  maxParallelNodes: HIVE_PARALLEL_NODES,
-  maxNodesPerPhase: HIVE_NODES_PER_PHASE,
-  maxDepth: HIVE_DEPTH,
-  maxRevisionsPerNode: HIVE_REVISIONS_PER_NODE,
-  maxReopens: HIVE_REOPENS,
-  maxConclusionChars: HIVE_CONCLUSION_CHARS,
+export const DEFAULT_LIMITS: SynaxisLimits = Object.freeze({
+  maxNodesPerRun: DEFAULT_NODES_PER_RUN,
+  maxParallelNodes: DEFAULT_PARALLEL_NODES,
+  maxNodesPerPhase: DEFAULT_NODES_PER_PHASE,
+  maxDepth: DEFAULT_DEPTH,
+  maxRevisionsPerNode: DEFAULT_REVISIONS_PER_NODE,
+  maxReopens: DEFAULT_REOPENS,
+  maxConclusionChars: DEFAULT_CONCLUSION_CHARS,
 });
 
 export const PRODUCT_CEILING: SynaxisLimits = Object.freeze({

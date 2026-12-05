@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { calculateMetrics } from '../src/metrics';
-import { HIVE_DEFAULT_LIMITS } from '../src/limits';
+import { DEFAULT_LIMITS } from '../src/limits';
 import type { Phase, TaskNode, WorkflowProgram } from '../src/types';
 import { validateProgram } from '../src/validate';
 
@@ -21,7 +21,7 @@ function attempt(phaseId: string, nodeId: string, workerId: string, cost: number
 }
 
 function validate(workflow: WorkflowProgram) {
-  return validateProgram(workflow, { limits: HIVE_DEFAULT_LIMITS, knownTools: new Set() });
+  return validateProgram(workflow, { limits: DEFAULT_LIMITS, knownTools: new Set() });
 }
 
 describe('run metrics', () => {

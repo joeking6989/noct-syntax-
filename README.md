@@ -1,48 +1,65 @@
 # Noct Synaxis
 
-Synaxis is Noct-Tech's multi-agent orchestration engine. It runs multi-agent workflows with predictable limits, isolated task context, and a receipt that shows what ran and what it cost. Use it for independent research and for workflows where later tasks depend on earlier evidence.
+Run multi-agent AI workflows you can predict, limit and audit.
 
-This repository is the master copy of the engine. The Hive (`joeking6989/the_hive_noct_tech`) installs a packed copy built from here.
+Synaxis is a TypeScript engine for teams of AI agents. You describe the work as phases of tasks; Synaxis matches each task to a worker, runs independent tasks in parallel, passes evidence forward to tasks that depend on it, and stops a run before it drifts or overspends.
 
-## Status
+- **Hard limits.** Budgets cap tasks, parallelism, nesting depth, revisions and spend for every run.
+- **Isolated context.** Each task sees only the evidence it is given.
+- **A receipt for every run.** Every attempt records its worker, start and finish time, cost and outcome; every failed task records a reason code.
+- **Bring your own models.** You connect your models and services through typed adapters.
+- **Zero runtime dependencies.** TypeScript, ES modules, Node.js 22 or later.
 
-- **Version:** 0.1.1 release candidate, private.
-- **Built:** checkpoints CP00 to CP16 of the [build guide](docs/blueprints/SYNAXIS_STEP_BY_STEP_BUILD_BLUEPRINT_v0.1.md). The Hive uses the engine for shadow plans and for the mission status report trial.
-- **Next:** running real Hive missions on Synaxis (the rest of CP15), the commercial Hive (CP17), and CP18 and CP19.
-
-## Try it
-
-Run these from this folder with Node.js 22 or later.
+## Install
 
 ```sh
-npm ci
-npm run typecheck
-npm run test:coverage
-npm run build
+npm install ./noct-tech-synaxis-0.2.0.tgz
+```
+
+## Quick start
+
+The `examples/` folder runs without any model account or credentials:
+
+```sh
 node examples/research-fanout.mjs
 node examples/build-pipeline.mjs
 ```
 
-The examples use local fixtures. They need no model account or credentials. Each prints its outcome, findings and run metrics.
+In your own application, import `runProgram` and supply the adapters:
 
-## Use it from a host application
+```js
+import { DEFAULT_LIMITS, Matcher, runProgram } from '@noct-tech/synaxis';
 
-Create an archive with `npm pack`, then install that archive in an ESM application. Import `runProgram` and the TypeScript contracts from `@noct-tech/synaxis`. The host supplies its worker, approval, control, screening, storage and trace adapters. It can also supply planning and verification adapters for revisions and evidence recovery.
+const result = await runProgram({
+  program,                 // phases and tasks to run
+  matcher: new Matcher(workers),
+  limits: DEFAULT_LIMITS,  // or your own, up to PRODUCT_CEILING
+  knownTools: new Set(),
+  runBudget: 5,            // the most this run may spend
+  ports: {
+    worker,                // calls your AI model for one task
+    approval,              // asks a human when a task needs sign-off
+    control,               // lets you pause or stop a run
+    screen,                // checks evidence before other tasks can use it
+    trackRecords,          // stores each worker's track record
+    trace,                 // receives events for logging and tracing
+    now: Date.now,
+  },
+});
 
-## Releasing to the Hive
+console.log(result.status, result.metrics);
+```
 
-1. Change the engine here, in a pull request that passes the checks.
-2. Raise the version in `package.json` and add a `CHANGELOG.md` entry.
-3. Run `npm pack` and copy the archive into the Hive's `vendor/synaxis/` folder.
-4. Point the Hive's `package.json` at the new archive and run `npm install` so the lockfile records its integrity.
+`examples/demo-host.mjs` shows a complete host with every adapter filled in. The TypeScript types in `dist/index.d.ts` document each adapter.
 
-## Project documents
+## What a run returns
 
-- [Master blueprint v0.1](docs/blueprints/SYNAXIS_MASTER_BLUEPRINT_v0.1.md)
-- [Step-by-step build guide v0.1](docs/blueprints/SYNAXIS_STEP_BY_STEP_BUILD_BLUEPRINT_v0.1.md)
-
-The blueprints describe the engine and its Hive integration. Hive file paths in them, such as `src/lib/synaxis/`, refer to the Hive repository.
+`runProgram` returns the run status (`COMPLETED`, `FAILED`, `PAUSED`, `STOPPED` or `REJECTED`), the outcome of every task (with a reason code when it fails), each attempt's receipt, any revisions, the budget summary, and run metrics.
 
 ## Licensing
 
-Synaxis is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE), with the [required notice](NOTICE). Commercial use needs a paid licence; enquiries go to contact@noct-tech.com.au. Customers of the commercial Hive use Synaxis under its commercial terms. Public release awaits licence review.
+- **Non-commercial use is free** under the PolyForm Noncommercial License 1.0.0 (see `LICENSE` and `NOTICE`).
+- **Commercial use needs a commercial licence**: AUD $49, one-off, for your whole organisation, from https://noct-store.onrender.com/
+
+Product page: https://noct-tech.com.au/synaxis/
+Questions: contact@noct-tech.com.au

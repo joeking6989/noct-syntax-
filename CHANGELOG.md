@@ -1,11 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+- The default limits are now exported as `DEFAULT_LIMITS`. Update the import if you used the earlier name.
+- New customer README with install, quick start and licensing.
+
 ## 0.1.1 release candidate
 
 - A task whose run throws unexpectedly now fails with `RUNTIME_ERROR`. Its parallel slot is freed and the phase still finishes; before, the run could wait forever.
 - A worker that asks for a better brief no longer has that attempt counted as a failure in its track record or learning records.
 - A revised brief that adds tools or skills now needs human approval before it runs.
-- Serial-collapse findings no longer misreport tasks that overlapped in time (brought over from the Hive copy).
+- Serial-collapse findings no longer misreport tasks that overlapped in time.
 
 ## 0.1.0 release candidate
 
