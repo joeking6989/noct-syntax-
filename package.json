@@ -1,6 +1,6 @@
 {
   "name": "@noct-tech/synaxis",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Noct Synaxis: multi-agent orchestration engine by Noct-Tech.",
   "private": true,
   "type": "module",

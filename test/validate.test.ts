@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  HIVE_DEFAULT_LIMITS,
+  DEFAULT_LIMITS,
   PRODUCT_CEILING,
   clampLimits,
   validateProgram,
@@ -31,7 +31,7 @@ const BLUEPRINT_NODES_PER_PHASE = 12;
 const BLUEPRINT_DEPTH = 2;
 
 const context: ValidationContext = {
-  limits: HIVE_DEFAULT_LIMITS,
+  limits: DEFAULT_LIMITS,
   knownTools: new Set(['web_search', 'repo_read']),
   runBudget: RUN_BUDGET,
 };
@@ -143,9 +143,9 @@ describe('Synaxis program validator', () => {
   });
 
   it('enforces the size and depth limits', () => {
-    const oneNode = { ...HIVE_DEFAULT_LIMITS, maxNodesPerPhase: ONE_NODE_LIMIT };
+    const oneNode = { ...DEFAULT_LIMITS, maxNodesPerPhase: ONE_NODE_LIMIT };
     expect(errorCodes(goodProgram(), { ...context, limits: oneNode })).toContain('TOO_MANY_NODES_IN_PHASE');
-    const oneRun = { ...HIVE_DEFAULT_LIMITS, maxNodesPerRun: ONE_NODE_LIMIT };
+    const oneRun = { ...DEFAULT_LIMITS, maxNodesPerRun: ONE_NODE_LIMIT };
     expect(errorCodes(goodProgram(), { ...context, limits: oneRun })).toContain('TOO_MANY_NODES');
     expect(errorCodes(goodProgram(), { ...context, depth: TOO_DEEP })).toContain('TOO_DEEP');
     expect(errorCodes(goodProgram(), { ...context, depth: ZERO })).toContain('TOO_DEEP');
@@ -203,23 +203,23 @@ describe('Synaxis program validator', () => {
 
 describe('Synaxis limits', () => {
   it('keeps host limits inside the product ceiling', () => {
-    const huge = { ...HIVE_DEFAULT_LIMITS, maxNodesPerRun: HUGE, maxParallelNodes: HUGE };
+    const huge = { ...DEFAULT_LIMITS, maxNodesPerRun: HUGE, maxParallelNodes: HUGE };
     expect(clampLimits(huge)).toMatchObject({ maxNodesPerRun: PRODUCT_CEILING.maxNodesPerRun, maxParallelNodes: PRODUCT_CEILING.maxParallelNodes });
   });
 
   it('drops broken values to the floor so a bad setting can only shrink a run', () => {
-    const broken = { ...HIVE_DEFAULT_LIMITS, maxNodesPerRun: Number.NaN, maxReopens: NEGATIVE_COST };
+    const broken = { ...DEFAULT_LIMITS, maxNodesPerRun: Number.NaN, maxReopens: NEGATIVE_COST };
     expect(clampLimits(broken)).toMatchObject({ maxNodesPerRun: ONE_NODE_LIMIT, maxReopens: ZERO });
   });
 
   it('applies the ceiling inside the validator too', () => {
-    const huge = { ...HIVE_DEFAULT_LIMITS, maxDepth: HUGE };
+    const huge = { ...DEFAULT_LIMITS, maxDepth: HUGE };
     expect(errorCodes(goodProgram(), { ...context, limits: huge, depth: PRODUCT_CEILING.maxDepth + ONE_NODE_LIMIT })).toContain('TOO_DEEP');
   });
 
   it('ships the Hive defaults from the blueprint', () => {
-    expect(HIVE_DEFAULT_LIMITS).toMatchObject({ maxNodesPerRun: BLUEPRINT_NODES_PER_RUN, maxParallelNodes: BLUEPRINT_PARALLEL_NODES, maxNodesPerPhase: BLUEPRINT_NODES_PER_PHASE, maxDepth: BLUEPRINT_DEPTH });
-    expect(Object.isFrozen(HIVE_DEFAULT_LIMITS)).toBe(true);
+    expect(DEFAULT_LIMITS).toMatchObject({ maxNodesPerRun: BLUEPRINT_NODES_PER_RUN, maxParallelNodes: BLUEPRINT_PARALLEL_NODES, maxNodesPerPhase: BLUEPRINT_NODES_PER_PHASE, maxDepth: BLUEPRINT_DEPTH });
+    expect(Object.isFrozen(DEFAULT_LIMITS)).toBe(true);
     expect(Object.isFrozen(PRODUCT_CEILING)).toBe(true);
   });
 });

@@ -4,7 +4,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  HIVE_DEFAULT_LIMITS,
+  DEFAULT_LIMITS,
   Matcher,
   runProgram,
   type ApprovalDecision,
@@ -100,7 +100,7 @@ function harness(prog: WorkflowProgram, options: HarnessOptions = {}): Harness {
   const input: RunInput = {
     program: prog,
     matcher: new Matcher(workers),
-    limits: { ...HIVE_DEFAULT_LIMITS, maxParallelNodes: options.parallel ?? HIVE_DEFAULT_LIMITS.maxParallelNodes, ...options.limits },
+    limits: { ...DEFAULT_LIMITS, maxParallelNodes: options.parallel ?? DEFAULT_LIMITS.maxParallelNodes, ...options.limits },
     knownTools: new Set(['web_search']),
     runBudget: options.runBudget ?? RUN_BUDGET,
     ports: {
