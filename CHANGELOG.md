@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New example, `examples/budget-stop.mjs`: a run stops on its budget, with reason codes and a receipt for each attempt. CI runs it and fails if the budget stops holding.
+- README: the example's real output, and what the budget can and cannot cap.
+
 ## 0.2.0
 
 - The default limits are now exported as `DEFAULT_LIMITS`. Update the import if you used the earlier name.

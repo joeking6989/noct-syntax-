@@ -23,6 +23,7 @@ The `examples/` folder runs without any model account or credentials:
 ```sh
 node examples/research-fanout.mjs
 node examples/build-pipeline.mjs
+node examples/budget-stop.mjs
 ```
 
 In your own application, import `runProgram` and supply the adapters:
@@ -51,6 +52,34 @@ console.log(result.status, result.metrics);
 ```
 
 `examples/demo-host.mjs` shows a complete host with every adapter filled in. The TypeScript types in `dist/index.d.ts` document each adapter.
+
+## See a run stop on its budget
+
+`examples/budget-stop.mjs` gives a run a budget of 100 cents for five drafting tasks estimated at 30 cents each. The host's approval adapter refuses every request to go over. This is the output from a fresh install of the packed SDK on Node.js 22:
+
+```text
+Run status: PAUSED
+Budget: 100 cents. Each task estimated: 30 cents.
+
+Tasks:
+  summary   DONE         cost  30
+  findings  DONE         cost  30
+  risks     DONE         cost  30
+  plan      NOT_STARTED  cost   0  BUDGET_DENIED: Not approved: Task "plan" needs 30; that is 20 over the run budget.
+  appendix  SKIPPED      cost   0  DEPENDENCY_NOT_DONE: "plan" did not finish, so this task could not start.
+
+Receipts (one per attempt that ran):
+  summary   worker writer  attempt 1  DONE  cost 30  0 ms
+  findings  worker writer  attempt 1  DONE  cost 30  0 ms
+  risks     worker writer  attempt 1  DONE  cost 30  0 ms
+
+Over-budget requests refused by the host: 1
+Total spent: 90 cents of 100.
+```
+
+The fourth task is refused before it starts, so its model call never happens and is never paid for. The task that depends on it is skipped with its own reason code. The run ends `PAUSED` instead of overspending.
+
+**What the budget can and cannot cap.** Synaxis caps and records the costs that your worker adapter reports. It holds back a task's estimate before the task starts and charges the reported cost when it finishes. It cannot see provider charges your adapter does not report, such as a retry inside your own model client. Report the real cost from each call, and set estimates no lower than the most a task can cost.
 
 ## What a run returns
 
