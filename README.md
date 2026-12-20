@@ -13,8 +13,10 @@ Synaxis is a TypeScript engine for teams of AI agents. You describe the work as 
 ## Install
 
 ```sh
-npm install ./noct-tech-synaxis-0.2.0.tgz
+npm install @noct-tech/synaxis
 ```
+
+Licence terms apply — non-commercial use is free; commercial use needs the AUD $49 licence (see Licensing below). A packaged tarball is also available from the Noct store: https://noct-store.onrender.com/
 
 ## Quick start
 

@@ -2,9 +2,26 @@
   "name": "@noct-tech/synaxis",
   "version": "0.2.0",
   "description": "Noct Synaxis: multi-agent orchestration engine by Noct-Tech.",
-  "private": true,
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "Noct-Tech (https://noct-tech.com.au)",
+  "homepage": "https://noct-tech.com.au/synaxis/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/joeking6989/noct-syntax-.git"
+  },
+  "bugs": {
+    "url": "https://github.com/joeking6989/noct-syntax-/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "orchestration",
+    "workflow",
+    "budget",
+    "audit",
+    "typescript"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "engines": {
@@ -34,5 +51,8 @@
     "examples",
     "CHANGELOG.md",
     "NOTICE"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
